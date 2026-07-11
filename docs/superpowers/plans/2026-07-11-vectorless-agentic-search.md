@@ -980,7 +980,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 7: Note on live execution**
 
-This task's Kaggle-touching code paths (`fetch_dataset_info`, `download_dataset`, `jobs/run_ingestion.py`) cannot be executed from this dev environment — there are no Kaggle credentials configured here (verified: `~/.kaggle/kaggle.json` absent, `KAGGLE_USERNAME`/`KAGGLE_KEY` unset). Do not attempt a live run. The pure logic (`check_dataset_size`, `DATASET_REF`) is unit-tested in Step 4; `build_articles_merge` is already integration-tested for real against the live warehouse in Task 5. Record this as a manual step for the user in `docs/SETUP.md` (Task 11): add Kaggle credentials, then run `python -m jobs.run_ingestion` once (locally or via the bundle job) to replace the sample rows with the real ~210K-row dataset.
+This task's Kaggle-touching code paths (`fetch_dataset_info`, `download_dataset`, `jobs/run_ingestion.py`) cannot be executed from this dev environment — there are no Kaggle credentials configured here (verified: `~/.kaggle/kaggle.json` absent, `KAGGLE_USERNAME`/`KAGGLE_KEY` unset). Do not attempt a live run. The pure logic (`check_dataset_size`, `DATASET_REF`) is unit-tested in Step 4; `build_articles_merge` is already integration-tested for real against the live warehouse in Task 5. Record this as a manual step for the user in `docs/SETUP.md` (Task 12): add Kaggle credentials, then run `python -m jobs.run_ingestion` once (locally or via the bundle job) to replace the sample rows with the real ~210K-row dataset.
 
 - [ ] **Step 8: Commit**
 
@@ -1291,7 +1291,7 @@ export DATABRICKS_WAREHOUSE_ID=<warehouse-id>
 export DATABRICKS_CONFIG_PROFILE=<profile>
 python -m scripts.register_search_functions
 ```
-Expected: 8 `OK: registered ...` lines. **If `log_search_event` fails with a syntax error**, the Free Edition SQL warehouse's SQL-scripting procedure syntax differs from what's written above — inspect the real error, fix the `CREATE OR REPLACE PROCEDURE` body to match, re-run, and record the exact fix in `BUGFIXES.md` (Task 11). Do not skip getting this statement to actually succeed — the write procedure is a hard requirement.
+Expected: 8 `OK: registered ...` lines. **If `log_search_event` fails with a syntax error**, the Free Edition SQL warehouse's SQL-scripting procedure syntax differs from what's written above — inspect the real error, fix the `CREATE OR REPLACE PROCEDURE` body to match, re-run, and record the exact fix in `BUGFIXES.md` (Task 12). Do not skip getting this statement to actually succeed — the write procedure is a hard requirement.
 
 - [ ] **Step 9: Verify against the live workspace**
 
@@ -1535,7 +1535,7 @@ git commit -m "feat: add MLflow ChatAgent wrapping FM API and UC search tools"
 - Consumes: `VectorlessSearchAgent` (Task 8, via file path, not import — MLflow logs the module file itself), `ALL_FUNCTION_NAMES()` (Task 7), `load_settings()` (Task 2).
 - Produces: `ENDPOINT_NAME = "vectorless_agentic_search_agent"`, `main() -> None` that logs+registers the model to UC and creates/updates the serving endpoint.
 
-**⚠️ Before running this task's live steps: this creates a real, billable (pay-per-token, scale-to-zero) Databricks Model Serving endpoint in the user's workspace. Confirm with the user before executing Steps 4–5.**
+This creates a real, scale-to-zero Databricks Model Serving endpoint in the user's Free Edition workspace ($0 while idle, no billing attached to Free Edition). The user has already given explicit go-ahead to deploy directly — proceed through Steps 4–5 without pausing for confirmation.
 
 - [ ] **Step 1: Implement `scripts/deploy_agent_endpoint.py`**
 
@@ -1623,11 +1623,7 @@ if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 3: Ask the user for explicit go-ahead before the next steps**
-
-State plainly: "About to log+register the agent model and create/update the live `vectorless_agentic_search_agent` Model Serving endpoint (scale-to-zero, pay-per-token — $0 while idle, small per-call cost when used). Proceed?" Wait for confirmation before Step 4.
-
-- [ ] **Step 4: Run it for real**
+- [ ] **Step 3: Run it for real**
 
 Run:
 ```bash
@@ -1635,9 +1631,9 @@ export DATABRICKS_WAREHOUSE_ID=<warehouse-id>
 export DATABRICKS_CONFIG_PROFILE=<profile>
 python -m scripts.deploy_agent_endpoint
 ```
-Expected: `Registered model version 1` then `OK: vectorless_agentic_search_agent is deployed, serving version 1`. This step will likely surface real SDK/library friction (exact `unitycatalog-ai` API, MLflow `ChatAgent` logging signature) — fix forward against the actual installed package APIs and record every fix in `BUGFIXES.md` (Task 11).
+Expected: `Registered model version 1` then `OK: vectorless_agentic_search_agent is deployed, serving version 1`. This step will likely surface real SDK/library friction (exact `unitycatalog-ai` API, MLflow `ChatAgent` logging signature) — fix forward against the actual installed package APIs and record every fix in `BUGFIXES.md` (Task 12).
 
-- [ ] **Step 5: Verify end-to-end**
+- [ ] **Step 4: Verify end-to-end**
 
 Run: `databricks serving-endpoints get vectorless_agentic_search_agent --profile <profile>`
 Expected: `"state": {"ready": "READY", ...}`.
@@ -1650,7 +1646,7 @@ databricks api post /api/2.0/serving-endpoints/vectorless_agentic_search_agent/i
 ```
 Expected: a JSON response whose final assistant message text references the sample climate-bill article (headline and/or `article_id`), proving the endpoint answers end-to-end with a citation.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add scripts/deploy_agent_endpoint.py jobs/run_deploy_agent.py
@@ -1659,7 +1655,188 @@ git commit -m "feat: add agent model registration and scale-to-zero endpoint dep
 
 ---
 
-### Task 10: Databricks Asset Bundle
+### Task 10: MLflow evaluation and benchmark of the deployed agent
+
+**Files:**
+- Create: `scripts/evaluate_agent.py`
+- Test: `tests/scripts/test_evaluate_agent.py`
+
+**Interfaces:**
+- Consumes: `ENDPOINT_NAME` (Task 9's `scripts/deploy_agent_endpoint.py`), `SAMPLE_ARTICLES` (Task 5's `scripts/bootstrap_sample_data.py`, for grounding-truth headline fragments), `load_settings()` (Task 2).
+- Produces: `EVAL_DATASET: list[dict]`, `build_eval_dataset(sample_articles: list[dict]) -> list[dict]`, `query_endpoint(question: str, endpoint_name: str, client=None) -> tuple[str, float]` (returns response text and latency in seconds), `score_response(response_text: str, expected_fragment: str) -> bool`, `main() -> None`.
+
+This task exists because after Task 9 there is a live agent endpoint but no recorded evidence of
+how well it actually answers questions or how fast — this task establishes that evidence as a
+reproducible MLflow run, so any future change to the prompt, tools, or model can be compared
+against a real baseline instead of a vibe check.
+
+- [ ] **Step 1: Write the failing test for the pure logic (dataset construction + scoring — no live call, no MLflow)**
+
+`tests/scripts/test_evaluate_agent.py`:
+
+```python
+from scripts.evaluate_agent import build_eval_dataset, score_response
+
+
+def test_build_eval_dataset_derives_from_sample_articles():
+    sample_articles = [
+        {"headline": "Senate Passes Sweeping Climate Bill After Marathon Session", "category": "POLITICS"},
+        {"headline": "Local Startup Raises $40M To Build Cheaper Solar Panels", "category": "BUSINESS"},
+    ]
+
+    dataset = build_eval_dataset(sample_articles)
+
+    assert len(dataset) == 2
+    assert all({"question", "expected_fragment"}.issubset(row) for row in dataset)
+    assert dataset[0]["expected_fragment"] in sample_articles[0]["headline"]
+
+
+def test_score_response_is_case_insensitive_containment():
+    assert score_response("The Senate passed a Climate Bill this week.", "Climate Bill") is True
+    assert score_response("Nothing relevant here.", "Climate Bill") is False
+```
+
+- [ ] **Step 2: Run it, confirm it fails**
+
+Run: `pytest tests/scripts/test_evaluate_agent.py -v`
+Expected: FAIL — `ModuleNotFoundError: No module named 'scripts.evaluate_agent'`
+
+- [ ] **Step 3: Implement `scripts/evaluate_agent.py`**
+
+```python
+"""Runs a small, deterministic grounding + latency benchmark against the
+live vectorless_agentic_search_agent endpoint and logs it as an MLflow run.
+This run is the baseline: re-run after any change to the prompt, tool set,
+or model and compare metrics against this experiment's history."""
+from __future__ import annotations
+
+import statistics
+import time
+from typing import Optional
+
+import mlflow
+from databricks.sdk import WorkspaceClient
+
+from scripts.bootstrap_sample_data import SAMPLE_ARTICLES
+from vectorless_agentic_search.agent.chat_agent import ENDPOINT_NAME
+from vectorless_agentic_search.common.config import load_settings
+
+EXPERIMENT_PATH_SUFFIX = "vectorless_agentic_search_eval"
+
+# One representative headline fragment per question, drawn straight from
+# SAMPLE_ARTICLES so this stays in sync with whatever bootstrap seeds.
+QUESTION_TEMPLATES = [
+    ("What happened with the climate bill?", "Climate Bill"),
+    ("What's new with solar panel manufacturing?", "Solar Panels"),
+    ("What did the Senate do about rural broadband?", "Rural Broadband"),
+    ("Tell me about the new AI regulation.", "AI Regulation"),
+    ("What's the latest exoplanet discovery?", "Exoplanet"),
+]
+
+
+def build_eval_dataset(sample_articles: list[dict]) -> list[dict]:
+    headlines = {a["headline"] for a in sample_articles}
+    dataset = []
+    for question, fragment in QUESTION_TEMPLATES:
+        if any(fragment in h for h in headlines):
+            dataset.append({"question": question, "expected_fragment": fragment})
+    return dataset
+
+
+def score_response(response_text: str, expected_fragment: str) -> bool:
+    return expected_fragment.lower() in response_text.lower()
+
+
+def query_endpoint(question: str, endpoint_name: str, client: Optional[WorkspaceClient] = None) -> tuple[str, float]:
+    w = client or WorkspaceClient()
+    start = time.perf_counter()
+    response = w.serving_endpoints.query(
+        name=endpoint_name, messages=[{"role": "user", "content": question}]
+    )
+    elapsed = time.perf_counter() - start
+    text = response.choices[0].message.content if response.choices else ""
+    return text, elapsed
+
+
+def main() -> None:
+    settings = load_settings()
+    w = WorkspaceClient()
+    user_email = w.current_user.me().user_name
+    mlflow.set_experiment(f"/Users/{user_email}/{EXPERIMENT_PATH_SUFFIX}")
+
+    dataset = build_eval_dataset(SAMPLE_ARTICLES)
+    if not dataset:
+        raise RuntimeError("eval dataset is empty — SAMPLE_ARTICLES no longer matches QUESTION_TEMPLATES")
+
+    rows = []
+    with mlflow.start_run(run_name="vectorless-agentic-search-baseline"):
+        for case in dataset:
+            text, latency = query_endpoint(case["question"], ENDPOINT_NAME, client=w)
+            passed = score_response(text, case["expected_fragment"])
+            rows.append({
+                "question": case["question"],
+                "expected_fragment": case["expected_fragment"],
+                "passed": passed,
+                "latency_seconds": round(latency, 3),
+                "response_excerpt": text[:200],
+            })
+
+        pass_rate = sum(r["passed"] for r in rows) / len(rows)
+        latencies = [r["latency_seconds"] for r in rows]
+        mlflow.log_metric("pass_rate", pass_rate)
+        mlflow.log_metric("avg_latency_seconds", statistics.mean(latencies))
+        mlflow.log_metric("max_latency_seconds", max(latencies))
+        mlflow.log_table(data=rows, artifact_file="eval_results.json")
+
+    print(f"OK: pass_rate={pass_rate:.0%}, avg_latency={statistics.mean(latencies):.2f}s over {len(rows)} questions")
+    for r in rows:
+        status = "PASS" if r["passed"] else "FAIL"
+        print(f"  [{status}] {r['question']} ({r['latency_seconds']}s)")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Note: `ENDPOINT_NAME` is imported from `chat_agent.py` in the plan text above for convenience, but Task 9 actually
+defines `ENDPOINT_NAME` in `scripts/deploy_agent_endpoint.py`, not `chat_agent.py`. Import it from
+`scripts.deploy_agent_endpoint` instead: `from scripts.deploy_agent_endpoint import ENDPOINT_NAME`. Use the real
+definition site, not this note's first draft.
+
+- [ ] **Step 4: Run the test, confirm it passes**
+
+Run: `pytest tests/scripts/test_evaluate_agent.py -v`
+Expected: `2 passed`
+
+- [ ] **Step 5: Run it for real against the live endpoint deployed in Task 9**
+
+Run:
+```bash
+export DATABRICKS_WAREHOUSE_ID=<warehouse-id>
+export DATABRICKS_CONFIG_PROFILE=<profile>
+python -m scripts.evaluate_agent
+```
+Expected: an `OK: pass_rate=...` summary line followed by one `[PASS]`/`[FAIL]` line per question. A `[FAIL]` here is
+real signal, not a bug in the eval script — if it happens, inspect the actual response text in the printed excerpt;
+if the agent is answering reasonably but the fragment match is too strict (e.g. it paraphrased the headline), loosen
+`score_response` or the fragment, and say so in `BUGFIXES.md`. Do not force a pass by trimming the question set.
+
+- [ ] **Step 6: Verify the run landed in MLflow**
+
+Run: `databricks experiments list --profile <profile> 2>&1 | grep vectorless_agentic_search_eval`
+Expected: the experiment path is listed, confirming the baseline run was recorded and is available for future
+comparison.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add scripts/evaluate_agent.py tests/scripts/test_evaluate_agent.py
+git commit -m "feat: add MLflow-logged grounding and latency baseline for the deployed agent"
+```
+
+---
+
+### Task 11: Databricks Asset Bundle
 
 **Files:**
 - Create: `databricks.yml`
@@ -1744,7 +1921,7 @@ resources:
             python_file: ../jobs/run_deploy_agent.py
 ```
 
-Note: this job's `run_ingestion` task requires `KAGGLE_USERNAME`/`KAGGLE_KEY` to be available to the job (a Databricks secret scope referenced from the task, documented in `docs/SETUP.md`, Task 11) — it is not runnable end-to-end via `bundle run` without that one-time secret setup, consistent with "Kaggle credentials never hardcoded." Running `python -m scripts.bootstrap_sample_data` locally remains the credential-free path to a working demo.
+Note: this job's `run_ingestion` task requires `KAGGLE_USERNAME`/`KAGGLE_KEY` to be available to the job (a Databricks secret scope referenced from the task, documented in `docs/SETUP.md`, Task 12) — it is not runnable end-to-end via `bundle run` without that one-time secret setup, consistent with "Kaggle credentials never hardcoded." Running `python -m scripts.bootstrap_sample_data` locally remains the credential-free path to a working demo.
 
 - [ ] **Step 3: Validate against the live workspace**
 
@@ -1765,7 +1942,7 @@ git commit -m "feat: add Databricks Asset Bundle wiring setup/ingest/register/de
 
 ---
 
-### Task 11: Docs, CLAUDE.md, BUGFIXES.md, README
+### Task 12: Docs, CLAUDE.md, BUGFIXES.md, README
 
 **Files:**
 - Create: `docs/ARCHITECTURE.md`
@@ -1816,7 +1993,7 @@ git commit -m "docs: add architecture, setup, cost-analysis, README, CLAUDE.md, 
 
 ---
 
-### Task 12: Claude Code skills and agents for this repo
+### Task 13: Claude Code skills and agents for this repo
 
 **Files:**
 - Create: `.claude/skills/add-search-tool.md`
@@ -1948,6 +2125,8 @@ git commit -m "chore: add Claude Code skills and agents for tool authoring, depl
 
 ## Self-Review Notes
 
-- **Spec coverage:** Step 1 (dataset) → Task 6; Step 2 (idempotent MERGE table) → Tasks 3–6; Step 3 (6–8 UC functions incl. one write) → Task 7 (7 functions + 1 procedure = 8 tools); Step 4 (Managed MCP + Model Serving agent) → Task 7 (MCP is auto-exposure of Task 7's functions, no extra code) + Tasks 8–9; Step 5 (bundle) → Task 10; Step 6 (repo structure/docs) → Tasks 1, 11, 12; Step 7 (verification) → Task 4 Step 4-5, Task 5 Step 6, Task 7 Steps 9-10, Task 9 Step 5, and consolidated in `.claude/skills/verify-deployment.md`.
+- **Spec coverage:** Step 1 (dataset) → Task 6; Step 2 (idempotent MERGE table) → Tasks 3–6; Step 3 (6–8 UC functions incl. one write) → Task 7 (7 functions + 1 procedure = 8 tools); Step 4 (Managed MCP + Model Serving agent) → Task 7 (MCP is auto-exposure of Task 7's functions, no extra code) + Tasks 8–9; Step 5 (bundle) → Task 11; Step 6 (repo structure/docs) → Tasks 1, 12, 13; Step 7 (verification) → Task 4 Step 4-5, Task 5 Step 6, Task 7 Steps 9-10, Task 9 Step 5, Task 10 (MLflow baseline), and consolidated in `.claude/skills/verify-deployment.md`.
+- **Task 10 (MLflow evaluation/benchmark) added mid-build** at the user's explicit request ("test the agents and do mlflow validation to baseline and benchmark"), inserted after Task 9 because it needs the live endpoint. It intentionally uses only the stable `mlflow.start_run`/`log_metric`/`log_table` API rather than the newer, faster-moving GenAI-evaluate surface, to keep the same "fix-forward against the real installed API" risk contained to one well-understood corner rather than two.
 - **Kaggle-credential gap is explicit, not hidden:** Task 6 states plainly that live Kaggle execution isn't possible from this dev environment and routes verification through Task 5's sample-data bootstrap instead, with the real pipeline queued as a documented manual step.
-- **Known SDK-signature risk is called out, not glossed over:** Tasks 8, 9, and 10 each include an explicit "fix forward against the real installed API, log it in BUGFIXES.md" step rather than asserting the first-draft code is certainly correct — this is the honest-build spirit the user asked for in `BUGFIXES.md`.
+- **Known SDK-signature risk is called out, not glossed over:** Tasks 8, 9, and 11 each include an explicit "fix forward against the real installed API, log it in BUGFIXES.md" step rather than asserting the first-draft code is certainly correct — this is the honest-build spirit the user asked for in `BUGFIXES.md`.
+- **No live-deploy confirmation gate:** Task 9's original draft included a stop-and-confirm checkpoint before creating the serving endpoint; the user clarified Free Edition carries no billing, so that checkpoint is dropped — proceed straight through Task 9's live steps.
