@@ -11,3 +11,6 @@ build/
 .DS_Store
 kaggle.json
 .databricks-login.json
+mlflow.db
+mlruns/
+.local_data/
