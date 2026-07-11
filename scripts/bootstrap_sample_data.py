@@ -139,12 +139,23 @@ SAMPLE_ARTICLES = [
 
 
 def _escape(value: str) -> str:
-    # NOTE: this warehouse's SQL parser treats doubled single quotes ('')
-    # as adjacent string-literal concatenation (silently dropping the
-    # quote) rather than as the ANSI escaped-quote sequence — verified
-    # empirically: `SELECT 'a''b'` returns 'ab', not "a'b". Backslash
-    # escaping is what this parser actually honors for embedded quotes.
-    return value.replace("'", "\\'")
+    # NOTE: this warehouse does NOT honor ANSI/Spark-SQL doubled-single-quote
+    # escaping ('') as an embedded quote. Verified with a clean, shell-free
+    # Python call to run_sql() (no CLI/shell quoting involved) against DBSQL
+    # 2026.15 on this Databricks Free Edition warehouse:
+    #   run_sql("SELECT 'a''b' AS result", warehouse_id) -> [{'result': 'ab'}]
+    #   run_sql("SELECT 'a' 'b' AS result", warehouse_id) -> [{'result': 'ab'}]
+    # i.e. 'a''b' is parsed the same as the *implicit adjacent string-literal
+    # concatenation* 'a' 'b' -> "ab", silently dropping the quote rather than
+    # embedding it. Backslash escaping is what this parser actually honors:
+    #   run_sql("SELECT 'a\\'b' AS result", warehouse_id) -> [{'result': "a'b"}]
+    # Backslash escaping is only safe if literal backslashes in the input are
+    # also escaped first — otherwise a value like "back\slash" round-trips as
+    # "backslash" (the `\s` is consumed as an escape sequence rather than
+    # kept literal), and "quote'then\backslash" corrupts into
+    # "quote'then\x08ackslash" (`\b` becomes a literal backspace character).
+    # Both were reproduced live before adding the `\\` -> `\\\\` step below.
+    return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
 def _row_sql(row: dict) -> str:
