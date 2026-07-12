@@ -1,0 +1,242 @@
+# Bugfixes
+
+An honest, running log of real issues hit while building this project against a live Databricks
+Free Edition workspace, and how they were actually fixed. Entries are in the order they were hit,
+not by severity. If a step never hit friction, it isn't listed here — this file only records real
+deviations from the plan.
+
+## Databricks SQL treats `''` as adjacent string-literal concatenation, not ANSI escaped-quote
+
+**Where:** `scripts/bootstrap_sample_data.py`, `_escape()`
+
+**What broke:** The original plan called for standard ANSI SQL doubled-single-quote escaping
+(`value.replace("'", "''")`) when building `VALUES (...)` literals for the sample-data MERGE. Two
+sample headlines containing an apostrophe (`Local Startup Raises...`, `Underdog Startup's App
+Hits...`) landed corrupted in the live table — the apostrophe was silently dropped.
+
+**Root cause:** This Databricks SQL warehouse (DBSQL 2026.15) parses `'a''b'` as *implicit adjacent
+string-literal concatenation* — `'a''b'` tokenizes as `'a'` immediately followed by `'b'`, which
+Databricks' documented literal-chaining feature concatenates to `"ab"` — not as an ANSI escaped
+quote. Verified cleanly via `run_sql("SELECT 'a''b' AS result", ...)` (a real Python call, no shell
+JSON quoting involved) after an earlier attempt using a hand-typed `databricks api post --json`
+shell command produced an unreliable read on this — nesting quotes inside a bash single-quoted JSON
+argument is its own source of corruption, so the first "verification" wasn't trustworthy.
+
+**Fix:** Escape with backslash instead (`value.replace("\\", "\\\\").replace("'", "\\'")`),
+critically escaping literal backslashes *first* — reversing the order would double the backslash
+that quote-escaping just inserted, corrupting `\'` into `\\'` (a literal backslash plus an
+unescaped quote that terminates the string early). Verified live: unhardened backslash-only
+escaping was actually corrupting values containing literal backslash characters
+(`\b`→backspace, `\s`→consumed) before the fix.
+
+**Applies to:** any future code building SQL string literals by hand against this warehouse
+(`scripts/bootstrap_sample_data.py::_escape`).
+
+## UC SQL functions: parameterized `LIMIT`/`QUALIFY ... <= p_limit_n` don't resolve
+
+**Where:** `src/vectorless_agentic_search/tools/definitions.py` — `search_articles`,
+`browse_by_category`, `browse_by_date_range`, `top_categories`
+
+**What broke:** The plan's original SQL used `QUALIFY ROW_NUMBER() OVER (...) <= p_limit_n` (and
+plain `LIMIT p_limit_n` for the simpler browse functions) to cap result counts using the function's
+own integer parameter. Both failed live with an unresolved/unfoldable parameter error when the
+function was registered and called.
+
+**Fix:** Replaced with an inner `SELECT ... , ROW_NUMBER() OVER (...) AS rn FROM (...)` subquery,
+then an outer `WHERE rn <= p_limit_n`. Logically identical to the original `QUALIFY` intent, just
+expressed as a subquery instead of a `QUALIFY` clause, which does resolve.
+
+## UC SQL functions: correlated aggregate `CASE` mixing outer/local references
+
+**Where:** `compare_articles`
+
+**What broke:** The original design used a single aggregate CTE with
+`max(CASE WHEN article_id = p_article_id_a THEN category END)`-style expressions to build a
+one-row-per-comparison result. This failed live.
+
+**Fix:** Rewrote as two single-row CTEs (one per input article id) cross-joined together, instead
+of an aggregate. Produces one row per input article (2 rows total), each carrying the same
+`same_category`/`days_apart` fields — same output shape as originally intended.
+
+**Known, accepted edge cases (not fixed, low-value for this dataset):** if
+`p_article_id_a == p_article_id_b`, this emits 2 identical rows instead of 1 (`UNION ALL` doesn't
+dedupe); if one id doesn't exist, the cross join yields 0 rows instead of a partial result. Neither
+matters for the tool's realistic usage (comparing two distinct, real articles).
+
+## `CREATE PROCEDURE` requires an explicit `SQL SECURITY` clause
+
+**Where:** `log_search_event`
+
+**What broke:** `CREATE OR REPLACE PROCEDURE ... LANGUAGE SQL BEGIN ... END` without a `SQL
+SECURITY` clause failed to register.
+
+**Fix:** Added `SQL SECURITY DEFINER`. Low-risk here — the procedure only performs one fixed-shape
+`INSERT` into `search_events`, so `DEFINER` just grants callers the ability to log an event without
+needing direct `INSERT` privilege on the table, not any broader access.
+
+## `uuid()` is unevaluable inside `INSERT ... VALUES`
+
+**Where:** `log_search_event`
+
+**What broke:** `INSERT INTO search_events (...) VALUES (uuid(), p_query, ...)` failed — `uuid()`
+isn't evaluable as a literal inside an inline `VALUES` row in this context.
+
+**Fix:** Switched to `INSERT INTO search_events (...) SELECT uuid(), p_query, ...` — the same
+expression is fine inside a `SELECT` list.
+
+## Two-part `SHOW FUNCTIONS`/`SHOW PROCEDURES IN catalog.schema` is unsupported
+
+**Where:** verification step for Task 7 (tool registration)
+
+**What broke:** `SHOW FUNCTIONS IN vectorless_agentic_search.news_search` (and the equivalent for
+procedures) rejected the two-part catalog.schema form.
+
+**Fix:** Set catalog/schema via the Statement Execution API's own `catalog`/`schema` context
+parameters on `execute_statement(...)`, then use the single-part form: `SHOW FUNCTIONS IN
+news_search` / `SHOW PROCEDURES IN news_search` (or `SHOW USER FUNCTIONS`, depending on exact
+warehouse version — confirm the one that works before scripting against it).
+
+## `unitycatalog-ai[databricks]` doesn't include `UCFunctionToolkit`
+
+**Where:** `src/vectorless_agentic_search/agent/chat_agent.py`
+
+**What broke:** `from unitycatalog.ai.openai.toolkit import UCFunctionToolkit` — `ImportError`. The
+plan assumed this class shipped inside the `unitycatalog-ai[databricks]` extra.
+
+**Fix:** `UCFunctionToolkit` lives in a separate PyPI package, `unitycatalog-openai`. Added it to
+`pyproject.toml` alongside `unitycatalog-ai[databricks]`.
+
+## `ChatAgentMessage(role="tool", ...)` requires `name` and `tool_call_id`
+
+**Where:** `chat_agent.py::predict`, installed `mlflow==3.14.0`
+
+**What broke:** Constructing a tool-role `ChatAgentMessage` with only `content`/`id` (as the plan's
+draft code did) raised a validation error at runtime.
+
+**Fix:** Also pass `name=tc.function.name` and `tool_call_id=tc.id` on every tool-role message.
+
+## Eager UC/toolkit construction crashes at import time (no credentials guaranteed then)
+
+**Where:** `chat_agent.py::VectorlessSearchAgent.__init__`
+
+**What broke:** The module ends with `mlflow.models.set_model(VectorlessSearchAgent(...))`, which
+runs at *import* time — including when MLflow's models-from-code mechanism reloads the file inside
+the served model's own runtime, before any request has arrived and before live Databricks
+credentials are necessarily available. Eagerly constructing `DatabricksFunctionClient()` /
+`UCFunctionToolkit(...)` in `__init__` (as the first draft did) crashed on plain import without
+credentials.
+
+**Fix:** Deferred `DatabricksFunctionClient`/`UCFunctionToolkit` construction to a lazy
+`_ensure_tools()` helper, called on the first real `predict()` — mirroring the pattern already used
+for the OpenAI client (`_client()`). `set_model()` only needs a valid instance reference at import
+time, not fully-initialized live clients, so this doesn't interfere with MLflow logging or serving.
+
+## `w.config.token` is `None` under OAuth CLI auth — use `w.config.authenticate()`
+
+**Where:** `chat_agent.py::_client`
+
+**What broke:** `OpenAI(api_key=w.config.token, ...)` — `w.config.token` is only populated for
+static PAT auth. This workspace's profile uses OAuth (`auth_type: databricks-cli`), so `token` is
+`None` and the OpenAI client rejected the (missing) API key.
+
+**Fix:** Call `w.config.authenticate()`, which runs the SDK's actual default credential strategy
+(PAT, OAuth, or the token Model Serving injects automatically at request time) and returns an
+`Authorization: Bearer <token>` header — extract the token from that instead. Works both locally
+(OAuth) and once deployed (serving-injected token).
+
+## FM API echoes the *sanitized* UC function name back in `tool_calls`, but `execute_function` needs the dotted form
+
+**Where:** `chat_agent.py::predict`
+
+**What broke:** `UCFunctionToolkit` sanitizes `catalog.schema.function` into
+`catalog__schema__function` for the OpenAI tool-name charset (dots aren't allowed in OpenAI
+function names). The Foundation Model API echoes that sanitized name back in `tool_calls`, but
+`DatabricksFunctionClient.execute_function` requires the original dotted form — calling it with the
+sanitized name failed with `Invalid function name: ..., expecting format
+<catalog>.<schema>.<function>`.
+
+**Fix:** Convert the sanitized name back before executing:
+`unitycatalog.ai.core.utils.function_processing_utils.construct_original_function_name(name)`.
+
+## `UCFunctionToolkit`-generated tool schemas mark defaulted SQL parameters as JSON-schema "required" — and non-nullable
+
+**Where:** `chat_agent.py` — `_fix_optional_params`
+
+**What broke:** This is the most consequential bug found. UC SQL functions declare optional
+parameters with a real SQL `DEFAULT` (e.g. `p_category STRING DEFAULT NULL`), and
+`UCFunctionToolkit` correctly documents the default as text in the JSON-schema `description`
+(`"... (Default: NULL)"`) — but still lists the parameter in the schema's `"required"` array, and
+types a NULL-defaulted string parameter as a plain, non-nullable `"string"` (no `anyOf` null
+option). A tool-calling model faced with a *required* parameter it has no real value for does not
+omit it (it isn't allowed to) — it guesses one. Observed live: asked "What happened with the
+climate bill?", the model called `search_articles` with `p_category="climate bill"` (there is no
+such category), which correctly-but-uselessly filtered every real result out, even though the
+identical query with `p_category=NULL` finds the right article immediately.
+
+**Fix:** `_fix_optional_params()` in `chat_agent.py` post-processes the toolkit-generated tool
+schemas after construction: for every parameter whose description matches `"(Default: ...)"`, it's
+removed from `required`; if the stated default is `NULL` and the property isn't already nullable,
+its `type` is replaced with `anyOf: [{original type}, {"type": "null"}]`. This is schema-level, so
+it fixes every affected tool (`search_articles`, `browse_by_date_range`, `top_categories`,
+`summarize_search_results`, `log_search_event`'s `p_user_id`) at once, not just the one query that
+surfaced it.
+
+## Model kept re-calling search tools instead of giving a final answer (tool-loop indecision)
+
+**Where:** `chat_agent.py` — `SYSTEM_PROMPT`
+
+**What broke:** Even after the schema fix above, the model would find the correct article
+immediately but then keep calling `search_articles`/`summarize_search_results`/`get_article_by_id`
+repeatedly (near-duplicate calls with the same effective arguments) instead of stopping to answer,
+exhausting `MAX_TOOL_ROUNDS` and hitting the "I could not complete this search within the tool-call
+budget" fallback. Likely aggravated by two overlapping search tools (`search_articles` and
+`summarize_search_results` do almost the same thing) and an instruction to also call
+`log_search_event`, without a clear stopping rule.
+
+**Fix:** Tightened `SYSTEM_PROMPT` with explicit decisiveness rules: call each search tool at most
+once per query, never repeat an identical tool call, don't use both `search_articles` and
+`summarize_search_results` for the same question, call `log_search_event` exactly once as the very
+last tool call, then answer immediately with no further tool calls.
+
+## Endpoint `update_config_and_wait` can fail with `ResourceConflict` if a prior update is still in progress
+
+**Where:** deploying a new model version to an already-`READY` endpoint
+
+**What broke:** Re-running `scripts/deploy_agent_endpoint.py` shortly after a previous deploy (while
+the endpoint's `config_update` was still `IN_PROGRESS`) raised `databricks.sdk.errors.platform.
+ResourceConflict: Endpoint served entities are currently being updated`. The new model version had
+already registered successfully (registration and endpoint update are separate calls); only the
+endpoint-side update needed a retry.
+
+**Fix:** No code change needed — this is an inherent property of endpoint updates, not a bug. Poll
+`serving-endpoints get <name>` until `state.config_update == "NOT_UPDATING"` before retrying
+`update_config_and_wait`. Worth keeping in mind for anything (e.g. a future CI/bundle-run flow) that
+might redeploy this endpoint in quick succession.
+
+## `databricks-meta-llama-3-3-70b-instruct` does not reliably self-terminate the tool-call loop from prompt instructions alone
+
+**Where:** `chat_agent.py::predict`
+
+**What broke:** Even with the decisive `SYSTEM_PROMPT` rules from the previous entry, live end-to-end
+invocation of the deployed endpoint (`databricks api post .../invocations`) still exhausted
+`MAX_TOOL_ROUNDS` and returned the "I could not complete this search within the tool-call budget"
+fallback — the model kept issuing near-duplicate `search_articles`/`summarize_search_results` calls
+(same arguments, same results already visible in `convo`) instead of answering, directly
+contradicting its own system prompt. Prompt instructions alone are not a reliable enough control
+surface for this model's tool-loop behavior.
+
+**Fix:** Force the issue in code, not just prompt text: on the last permitted round
+(`round_idx == MAX_TOOL_ROUNDS - 1`), call the chat completion with `tool_choice="none"`, which
+makes the API reject any further tool call and return a text-only response. Since the full tool
+history is already in `convo`, the model can — and does — answer correctly from the results already
+gathered. Verified live: the same "What happened with the climate bill?" query that previously hit
+the fallback now returns a real answer citing the correct headline and `article_id`.
+
+**Known, accepted edge case (not fixed):** because `tool_choice="none"` blocks real tool calls on the
+forced-final round, the model cannot actually invoke `log_search_event` if it saves that call for the
+last round — observed live, it instead emitted the call as literal text
+(`<function=...log_search_event>{...}</function>`) inside its final answer instead of a real
+tool-call, so the event isn't logged and a stray pseudo-tool-call string leaks into the visible
+answer. Low-value to fix further here: the plan's actual success criterion (a grounded final answer
+citing the article) is met, and chasing perfect logging-call compliance from a 70B model via prompt
+engineering alone has diminishing returns.

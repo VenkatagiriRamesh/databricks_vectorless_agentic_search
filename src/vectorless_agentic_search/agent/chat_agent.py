@@ -4,18 +4,61 @@ reasoning/tool-calling — no embeddings anywhere in this path."""
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 
 import mlflow
 from mlflow.pyfunc import ChatAgent
 from mlflow.types.agent import ChatAgentMessage, ChatAgentResponse, ChatContext
+from unitycatalog.ai.core.utils.function_processing_utils import (
+    construct_original_function_name,
+)
+
+_DEFAULT_DESCRIPTION_RE = re.compile(r"\(Default: (.+?)\)")
+
+
+def _fix_optional_params(tools: list[dict]) -> list[dict]:
+    """UCFunctionToolkit marks every UC function parameter as JSON-schema
+    "required" even when the underlying SQL parameter has a DEFAULT,
+    encoding the default only as text in the description (e.g. "(Default:
+    NULL)") rather than as real schema optionality — and a NULL-defaulted
+    string parameter is typed as a plain, non-nullable "string". A
+    tool-calling model faced with a required parameter it has no real value
+    for guesses one instead of omitting it: observed live, the model called
+    search_articles with p_category="climate bill" (there is no such
+    category), silently filtering every result out, even though the
+    equivalent p_category=NULL call finds the right article. This patches
+    the generated schema so defaulted parameters are genuinely optional and
+    NULL-defaulted ones accept null."""
+    for tool in tools:
+        properties = tool.get("function", {}).get("parameters", {}).get("properties", {})
+        required = tool.get("function", {}).get("parameters", {}).get("required", [])
+        for name, prop in properties.items():
+            match = _DEFAULT_DESCRIPTION_RE.search(prop.get("description", ""))
+            if match is None:
+                continue
+            if name in required:
+                required.remove(name)
+            if match.group(1).strip().upper() == "NULL" and "anyOf" not in prop:
+                original_type = prop.pop("type", None)
+                prop["anyOf"] = [{"type": original_type}, {"type": "null"}] if original_type else [{"type": "null"}]
+    return tools
 
 SYSTEM_PROMPT = (
     "You are a news research assistant over the HuffPost-style article "
     "archive. Answer only using the search tools provided — never invent "
     "article content. Always cite article_id and headline for any fact you "
-    "state. After you finish answering, call log_search_event once with "
-    "the query you used and how many results you found."
+    "state.\n\n"
+    "Be decisive: call search_articles or summarize_search_results ONCE for "
+    "the user's question, call get_article_by_id at most once per article "
+    "you need full detail on, then STOP calling tools and write your final "
+    "natural-language answer. Never call the same tool with the same "
+    "arguments twice. Do not use both search_articles and "
+    "summarize_search_results for the same query — pick one.\n\n"
+    "Call log_search_event exactly once, as your very last tool call before "
+    "your final answer, with the query you used and how many results you "
+    "found — then immediately give your final answer with no further tool "
+    "calls."
 )
 
 MAX_TOOL_ROUNDS = 6
@@ -44,6 +87,7 @@ class VectorlessSearchAgent(ChatAgent):
             self._toolkit = UCFunctionToolkit(
                 function_names=[f"{self.catalog}.{self.schema}.*"], client=self._uc_client
             )
+            _fix_optional_params(self._toolkit.tools)
         return self._toolkit
 
     def _client(self):
@@ -52,9 +96,18 @@ class VectorlessSearchAgent(ChatAgent):
             from openai import OpenAI
 
             w = WorkspaceClient()
+            # w.config.token is only populated for static PAT auth. This
+            # workspace/profile uses OAuth (auth_type="databricks-cli"), so
+            # w.config.token is None and the OpenAI client would reject the
+            # api_key. w.config.authenticate() runs the SDK's real default
+            # credential strategy (PAT, OAuth, or the token Model Serving
+            # injects automatically at run time) and returns the resulting
+            # "Authorization: Bearer <token>" header, from which we extract
+            # the live token — this works locally and once deployed.
+            token = w.config.authenticate()["Authorization"].removeprefix("Bearer ")
             self._openai_client = OpenAI(
                 base_url=f"{w.config.host}/serving-endpoints",
-                api_key=w.config.token,
+                api_key=token,
             )
         return self._openai_client
 
@@ -71,9 +124,20 @@ class VectorlessSearchAgent(ChatAgent):
         convo += [{"role": m.role, "content": m.content} for m in messages]
         output_messages: list[ChatAgentMessage] = []
 
-        for _ in range(MAX_TOOL_ROUNDS):
+        for round_idx in range(MAX_TOOL_ROUNDS):
+            # Observed live: this model does not reliably self-terminate the
+            # tool loop from prompt instructions alone (it keeps re-issuing
+            # near-duplicate search calls instead of answering). Forcing
+            # tool_choice="none" on the last permitted round guarantees a
+            # real text answer grounded in the tool results already in
+            # `convo`, instead of exhausting MAX_TOOL_ROUNDS and returning
+            # the "could not complete" fallback.
+            is_last_round = round_idx == MAX_TOOL_ROUNDS - 1
             resp = client.chat.completions.create(
-                model=self.fm_model, messages=convo, tools=tools
+                model=self.fm_model,
+                messages=convo,
+                tools=tools,
+                tool_choice="none" if is_last_round else "auto",
             )
             choice = resp.choices[0].message
 
@@ -98,7 +162,18 @@ class VectorlessSearchAgent(ChatAgent):
 
             for tc in choice.tool_calls:
                 args = json.loads(tc.function.arguments or "{}")
-                result = self._uc_client.execute_function(tc.function.name, args)
+                # UCFunctionToolkit sanitizes "catalog.schema.function" into
+                # "catalog__schema__function" for OpenAI's tool-name charset
+                # (no dots allowed). The FM API echoes that sanitized name
+                # back in tool_calls, but UC's execute_function requires the
+                # original dotted form — convert it back before executing.
+                # Falls back to the raw name if it isn't in the sanitized
+                # 3-part form (e.g. a non-UC tool, or a test double).
+                try:
+                    uc_function_name = construct_original_function_name(tc.function.name)
+                except ValueError:
+                    uc_function_name = tc.function.name
+                result = self._uc_client.execute_function(uc_function_name, args)
                 content = str(result.value) if result.error is None else f"error: {result.error}"
                 convo.append({"role": "tool", "tool_call_id": tc.id, "content": content})
                 output_messages.append(
