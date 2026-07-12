@@ -1,0 +1,43 @@
+resources:
+  jobs:
+    vectorless_agentic_search_pipeline:
+      name: vectorless_agentic_search_pipeline
+      max_concurrent_runs: 1
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "2"
+            dependencies:
+              - databricks-sdk>=0.40.0
+              - mlflow>=2.18.0
+              - "unitycatalog-ai[databricks]>=0.1.0"
+              - unitycatalog-openai>=0.1.0
+              - openai>=1.50.0
+      tasks:
+        - task_key: setup_uc_resources
+          environment_key: default
+          spark_python_task:
+            python_file: ../jobs/run_setup.py
+        # run_ingestion needs no credentials at run time (see jobs/run_ingestion.py) — it only
+        # MERGEs from articles_raw into articles. It will no-op on an empty MERGE unless a human
+        # has already populated articles_raw beforehand via `python -m scripts.land_local_file
+        # <path>` (or `python -m scripts.fetch_kaggle_dataset` with Kaggle credentials). Neither
+        # landing script is part of this bundle job chain by design.
+        - task_key: run_ingestion
+          depends_on:
+            - task_key: setup_uc_resources
+          environment_key: default
+          spark_python_task:
+            python_file: ../jobs/run_ingestion.py
+        - task_key: register_search_functions
+          depends_on:
+            - task_key: run_ingestion
+          environment_key: default
+          spark_python_task:
+            python_file: ../jobs/run_register_tools.py
+        - task_key: deploy_agent_endpoint
+          depends_on:
+            - task_key: register_search_functions
+          environment_key: default
+          spark_python_task:
+            python_file: ../jobs/run_deploy_agent.py

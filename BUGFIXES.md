@@ -308,3 +308,47 @@ installed CLI version — the subcommand is `databricks experiments list-experim
 didn't surface the new experiment (its default listing doesn't include every experiment). Used
 `databricks experiments get-by-name "<path>"` instead, which looks up the experiment directly by path
 and is the more reliable check.
+
+## Bundle job environment spec: `client` is deprecated in favor of `environment_version`
+
+**Where:** `resources/jobs.yml` — the `default` job environment shared by all four tasks.
+
+**What broke:** Nothing broke — `databricks bundle validate` accepted the plan's original
+`spec: {client: "1", dependencies: [...]}` cleanly. But `databricks bundle schema` (CLI v1.6.0)
+marks `compute.Environment.client` as `"deprecated": true` with `"deprecationMessage": "This field
+is deprecated"` and `"description": "Use `environment_version` instead."`.
+
+**Fix:** Proactively swapped to `environment_version: "2"` (same dependency list otherwise).
+Re-ran `databricks bundle validate -t dev` — still `Validation OK!`. Not a forced fix (the
+deprecated field would have worked), just avoiding a field this CLI's own schema already flags for
+removal.
+
+## Serverless `spark_python_task` has no per-task environment-variable field — `DATABRICKS_WAREHOUSE_ID` won't be set at job run time
+
+**Where:** `resources/jobs.yml` — all four tasks (`setup_uc_resources`, `run_ingestion`,
+`register_search_functions`, `deploy_agent_endpoint`).
+
+**What broke:** Nothing yet — this was found by inspection, not by running the job (Task 11
+deliberately validates + deploys only, per instructions, and never calls `databricks bundle run`).
+`common/config.py::load_settings()` does `os.environ["DATABRICKS_WAREHOUSE_ID"]` with **no
+default** — a hard `KeyError` if unset. Checked the live `databricks bundle schema` output for
+`jobs.Task` and `compute.Environment` (the type behind `environments[].spec`): neither has an
+`env_vars`/`environment_variables` field. `spark_env_vars` exists only on `new_cluster` (classic
+cluster) specs, which don't apply here — these tasks run on serverless compute via
+`environment_key`. Confirmed via web search this is a real, current API gap: serverless
+`spark_python_task`/`python_wheel_task`/`dbt_task` have no supported per-task env-var injection;
+the only sanctioned data-passing path is job `parameters` surfaced as `spark_python_task.parameters`
+command-line args, which `load_settings()` doesn't read (it's `os.environ` only).
+
+**Not fixed here:** out of Task 11's declared scope (`databricks.yml` +
+`resources/jobs.yml` only; `common/config.py` is untouched, and the task explicitly forbids running
+the job chain). **Practical effect:** if `databricks bundle run vectorless_agentic_search_pipeline
+-t dev` is ever actually invoked, `setup_uc_resources` (the first task) will fail immediately with
+`KeyError: 'DATABRICKS_WAREHOUSE_ID'`. `UC_CATALOG`/`UC_SCHEMA`/`FM_API_MODEL` are not at risk — they
+already default to this project's real values inside `load_settings()`.
+
+**Applies to:** whoever runs this job chain for real before Task 12/13 wrap-up. Cheapest fix is
+almost certainly giving `warehouse_id` a default in `load_settings()` (this Free Edition workspace
+only ever has the one Serverless Starter Warehouse, `<warehouse-id>`, already hardcoded as this
+same bundle's own `variables.warehouse_id.default`) rather than trying to invent an env-var
+injection path the API doesn't support.

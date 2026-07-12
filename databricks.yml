@@ -1,0 +1,26 @@
+bundle:
+  name: vectorless_agentic_search
+
+variables:
+  warehouse_id:
+    description: SQL warehouse used for all UC operations (Free Edition Serverless Starter Warehouse)
+    default: "<warehouse-id>"
+  catalog:
+    description: Unity Catalog catalog for this project
+    default: "vectorless_agentic_search"
+  schema:
+    description: Unity Catalog schema for this project
+    default: "news_search"
+  fm_model:
+    description: Foundation Model API endpoint used by the agent
+    default: "databricks-meta-llama-3-3-70b-instruct"
+
+include:
+  - resources/*.yml
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://<your-workspace>.cloud.databricks.com
