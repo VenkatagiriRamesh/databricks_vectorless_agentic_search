@@ -93,8 +93,13 @@ procedures) rejected the two-part catalog.schema form.
 
 **Fix:** Set catalog/schema via the Statement Execution API's own `catalog`/`schema` context
 parameters on `execute_statement(...)`, then use the single-part form: `SHOW FUNCTIONS IN
-news_search` / `SHOW PROCEDURES IN news_search` (or `SHOW USER FUNCTIONS`, depending on exact
-warehouse version — confirm the one that works before scripting against it).
+news_search` works. `SHOW PROCEDURES IN news_search` does not — confirmed later (while writing
+Task 12/13 docs) that it fails outright on this warehouse version with `[UNSUPPORTED_DATATYPE]
+Unsupported data type "UNKNOWN_COLUMN_TYPE_NAME"`, not just the two-part-name issue. The command
+that actually works for confirming a procedure exists is `DESCRIBE PROCEDURE
+vectorless_agentic_search.news_search.log_search_event` (or, to list every routine including
+procedures at once, `SELECT routine_name, routine_type FROM
+vectorless_agentic_search.information_schema.routines WHERE routine_schema = 'news_search'`).
 
 ## `unitycatalog-ai[databricks]` doesn't include `UCFunctionToolkit`
 
