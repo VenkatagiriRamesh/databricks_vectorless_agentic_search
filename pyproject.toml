@@ -2,6 +2,7 @@
 name = "vectorless-agentic-search"
 version = "0.1.0"
 description = "Vectorless agentic search over Databricks Unity Catalog — SQL-native retrieval, no embeddings, no vector index."
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "databricks-sdk>=0.40.0",

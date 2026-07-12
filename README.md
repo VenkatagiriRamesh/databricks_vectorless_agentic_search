@@ -77,3 +77,7 @@ the scale-to-zero endpoint; see `docs/SETUP.md` for details.)
   Databricks workspace, and how it was actually fixed. Read this before modifying
   `tools/definitions.py` or `agent/chat_agent.py` — several of its fixes are load-bearing, not
   cosmetic.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
