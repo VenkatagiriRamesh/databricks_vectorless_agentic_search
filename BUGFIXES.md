@@ -340,15 +340,15 @@ cluster) specs, which don't apply here — these tasks run on serverless compute
 the only sanctioned data-passing path is job `parameters` surfaced as `spark_python_task.parameters`
 command-line args, which `load_settings()` doesn't read (it's `os.environ` only).
 
-**Not fixed here:** out of Task 11's declared scope (`databricks.yml` +
-`resources/jobs.yml` only; `common/config.py` is untouched, and the task explicitly forbids running
-the job chain). **Practical effect:** if `databricks bundle run vectorless_agentic_search_pipeline
--t dev` is ever actually invoked, `setup_uc_resources` (the first task) will fail immediately with
-`KeyError: 'DATABRICKS_WAREHOUSE_ID'`. `UC_CATALOG`/`UC_SCHEMA`/`FM_API_MODEL` are not at risk — they
-already default to this project's real values inside `load_settings()`.
+**Fix:** Rather than giving `warehouse_id` a default inside `common/config.py::load_settings()`
+itself — which would silently weaken the deliberate contract
+`tests/common/test_config.py::test_load_settings_requires_warehouse_id` asserts (direct `scripts/*`
+CLI usage should still hard-fail if genuinely unconfigured) — each of the four `jobs/run_*.py` bundle
+entrypoints now calls `os.environ.setdefault("DATABRICKS_WAREHOUSE_ID", "<warehouse-id>")` before
+invoking its wrapped `main()`. This only affects execution through the bundle job chain (where no
+other env-var injection path exists) and never overrides an explicitly-set env var — a real
+value from a job parameter or future secret scope still wins. `UC_CATALOG`/`UC_SCHEMA`/`FM_API_MODEL`
+weren't at risk — they already default correctly inside `load_settings()`.
 
-**Applies to:** whoever runs this job chain for real before Task 12/13 wrap-up. Cheapest fix is
-almost certainly giving `warehouse_id` a default in `load_settings()` (this Free Edition workspace
-only ever has the one Serverless Starter Warehouse, `<warehouse-id>`, already hardcoded as this
-same bundle's own `variables.warehouse_id.default`) rather than trying to invent an env-var
-injection path the API doesn't support.
+**Applies to:** any future `jobs/run_*.py` entrypoint added to the bundle job chain — apply the same
+`os.environ.setdefault(...)` pattern before calling into `load_settings()`.

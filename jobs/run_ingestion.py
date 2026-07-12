@@ -10,12 +10,21 @@ credential-free while still being a real, idempotent transform step
 refreshed)."""
 from __future__ import annotations
 
+import os
+
 from vectorless_agentic_search.common.config import load_settings
 from vectorless_agentic_search.common.merge import build_articles_merge
 from vectorless_agentic_search.common.sql import run_sql
 
 
 def main() -> None:
+    # Serverless spark_python_task has no per-task env-var injection in the
+    # Jobs API, so load_settings()'s required DATABRICKS_WAREHOUSE_ID would
+    # otherwise KeyError at job run time. Fall back to this Free Edition
+    # workspace's one and only warehouse (same id as this bundle's own
+    # variables.warehouse_id default in databricks.yml) — never overrides an
+    # explicitly-set env var. See BUGFIXES.md.
+    os.environ.setdefault("DATABRICKS_WAREHOUSE_ID", "<warehouse-id>")
     settings = load_settings()
 
     source_select = f"""
