@@ -11,7 +11,6 @@ from typing import Optional
 import mlflow
 import pandas as pd
 from databricks.sdk import WorkspaceClient
-from databricks.sdk.service.serving import ChatMessage, ChatMessageRole
 
 from scripts.bootstrap_sample_data import SAMPLE_ARTICLES
 from scripts.deploy_agent_endpoint import ENDPOINT_NAME
@@ -44,18 +43,33 @@ def score_response(response_text: str, expected_fragment: str) -> bool:
 
 
 def query_endpoint(question: str, endpoint_name: str, client: Optional[WorkspaceClient] = None) -> tuple[str, float]:
+    # The deployed model is an MLflow ChatAgent, not a standard chat-completions
+    # model — it returns {"messages": [...]}, a shape the typed
+    # WorkspaceClient.serving_endpoints.query() helper doesn't understand (its
+    # QueryEndpointResponse only populates .choices/.predictions/.data for the
+    # response shapes it knows; for this endpoint those are always empty).
+    # Call the raw invocations API instead and read the last message directly.
     w = client or WorkspaceClient()
     start = time.perf_counter()
-    response = w.serving_endpoints.query(
-        name=endpoint_name, messages=[ChatMessage(role=ChatMessageRole.USER, content=question)]
+    response = w.api_client.do(
+        "POST",
+        f"/serving-endpoints/{endpoint_name}/invocations",
+        body={"messages": [{"role": "user", "content": question}]},
     )
     elapsed = time.perf_counter() - start
-    text = response.choices[0].message.content if response.choices else ""
+    messages = response.get("messages", [])
+    text = messages[-1]["content"] if messages else ""
     return text, elapsed
 
 
 def main() -> None:
     settings = load_settings()
+    # MLflow 3.x defaults to a local sqlite-backed tracking store
+    # (sqlite:///mlflow.db in the cwd) when no tracking URI is set, which
+    # would silently log this "baseline" run somewhere no future session can
+    # find it. Point tracking explicitly at the Databricks workspace so the
+    # run — and the experiment path checked in Step 6 — actually lands there.
+    mlflow.set_tracking_uri("databricks")
     w = WorkspaceClient()
     user_email = w.current_user.me().user_name
     mlflow.set_experiment(f"/Users/{user_email}/{EXPERIMENT_PATH_SUFFIX}")

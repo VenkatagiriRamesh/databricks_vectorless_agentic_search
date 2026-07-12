@@ -181,6 +181,20 @@ it fixes every affected tool (`search_articles`, `browse_by_date_range`, `top_ca
 `summarize_search_results`, `log_search_event`'s `p_user_id`) at once, not just the one query that
 surfaced it.
 
+## Re-registering UC functions (`CREATE OR REPLACE FUNCTION`) invalidates the serving endpoint's auto-provisioned EXECUTE access
+
+**Where:** Querying `vectorless_agentic_search_agent` endpoint during Task 10
+
+**What broke:** The endpoint answered correctly right after Task 9's deploy (verified live, citing a real article). During Task 10, `scripts/register_search_functions.py` was re-run to fix a genuinely missing function, and immediately afterward every live invocation started failing: `Permission denied: User does not have EXECUTE on Routine or Model 'vectorless_agentic_search.news_search.search_articles'. Config: ..., auth_type=model-serving, serverless_compute_id=auto`.
+
+**Root cause:** `deploy_agent_endpoint.py` declares the UC functions as `resources=[DatabricksFunction(function_name=fqn), ...]` in `mlflow.pyfunc.log_model(...)`. Databricks' Agent Framework uses that `resources` list to auto-provision the serving endpoint's own EXECUTE access to exactly those routine objects at deploy time — no manual `GRANT` was ever needed for this to work originally. `CREATE OR REPLACE FUNCTION` recreates the routine object (new internal ID, same name), which invalidates that auto-provisioned binding even though nothing in the served model itself changed.
+
+**First (wrong) diagnosis, corrected:** The first read on this looked like a straightforward IAM gap, so `EXECUTE` was granted explicitly to `` `account users` `` at both the schema and per-function level (with the human's explicit approval, since this is a real access-control change) — confirmed present via `SHOW GRANTS`, but the endpoint still failed the exact same way. Also granted `USE CATALOG`/`USE SCHEMA` to `` `account users` `` (again with approval) since UC requires those traversal privileges before EXECUTE applies — still no change. This ruled out "the account-users grants are the fix."
+
+**Actual fix:** Simply redeploy (`python -m scripts.deploy_agent_endpoint`). Re-running `log_and_register()` re-declares the current (recreated) function objects as `resources`, and Databricks re-provisions the auto-granted EXECUTE binding for them. Verified live at model version 8: the same query that was failing now returns a real, grounded answer again. The manual `account users` grants made along the way are harmless (and arguably a reasonable belt-and-suspenders safety net) but were not the actual fix.
+
+**Applies to:** any future re-run of `register_search_functions.py` after an agent endpoint is already deployed — redeploy the endpoint afterward (`deploy_agent_endpoint.py`) to keep its auto-provisioned UC access in sync with the current function objects.
+
 ## Model kept re-calling search tools instead of giving a final answer (tool-loop indecision)
 
 **Where:** `chat_agent.py` — `SYSTEM_PROMPT`
@@ -240,3 +254,57 @@ tool-call, so the event isn't logged and a stray pseudo-tool-call string leaks i
 answer. Low-value to fix further here: the plan's actual success criterion (a grounded final answer
 citing the article) is met, and chasing perfect logging-call compliance from a 70B model via prompt
 engineering alone has diminishing returns.
+
+## `WorkspaceClient.serving_endpoints.query()` can't read this ChatAgent's response shape
+
+**Where:** `scripts/evaluate_agent.py::query_endpoint`
+
+**What broke:** The plan's original code read `response.choices[0].message.content` from
+`w.serving_endpoints.query(...)`. Running it live against the real, already-fixed-and-working
+endpoint produced `pass_rate=0%` on every question — not an agent-quality problem, an eval-script bug.
+
+**Root cause:** The deployed model is an MLflow `ChatAgent`, which returns `{"messages": [...]}` (its
+own `ChatAgentResponse` shape), not an OpenAI-style `{"choices": [...]}` chat-completion response.
+The typed SDK helper `serving_endpoints.query()` only populates `.choices`/`.predictions`/`.data` for
+response shapes it recognizes; for this endpoint all three come back empty, so
+`response.choices[0]` silently produced an empty answer that could never match any expected fragment.
+Confirmed directly: `w.serving_endpoints.query(...)` returned `QueryEndpointResponse(choices=[],
+predictions=None, outputs=None, ...)` for a call that, via the raw REST API, actually returned a full
+grounded answer.
+
+**Fix:** Call the raw invocations API instead of the typed helper —
+`w.api_client.do("POST", f"/serving-endpoints/{endpoint_name}/invocations", body={"messages": [...]})`
+— and read `response["messages"][-1]["content"]` directly. Verified live: pass_rate went from 0% to
+100% across all 5 eval questions with no change to the deployed model, confirming the bug was purely
+in the eval script's response parsing.
+
+## MLflow 3.x defaults to a local sqlite tracking store, not the Databricks workspace
+
+**Where:** `scripts/evaluate_agent.py::main`
+
+**What broke:** The first live run of `scripts/evaluate_agent.py` completed successfully (after the
+fix above) but Step 6's verification — finding the run's experiment in the Databricks workspace —
+turned up nothing. `mlflow.get_tracking_uri()` showed `sqlite:////.../mlflow.db`: with no tracking
+URI configured, MLflow 3.x defaults to a local sqlite-backed store in the current working directory
+rather than erroring or defaulting to the Databricks workspace, so the "baseline" run was recorded
+somewhere no future session would ever look for it. (`deploy_agent_endpoint.py` has the same latent
+gap — it sets `mlflow.set_registry_uri("databricks-uc")` for the *model registry* but never sets a
+tracking URI, so its own logging runs land in the same local store too; UC model registration still
+succeeds because registry and tracking are independent MLflow settings, so this hasn't broken
+anything user-visible there, but its run history is equally orphaned locally. Not fixed here since
+Task 9 is already complete and verified against its own success criterion — worth revisiting if a
+future task needs that registration history.)
+
+**Fix:** Call `mlflow.set_tracking_uri("databricks")` at the top of `main()`, before
+`mlflow.set_experiment(...)`. Verified live: the second run correctly created
+`/Users/<email>/vectorless_agentic_search_eval` in the Databricks workspace (confirmed via
+`databricks experiments get-by-name`) with the run visible at the printed workspace URL.
+
+**Applies to:** any future script that calls `mlflow.start_run()`/`mlflow.log_metric()` and expects
+the result to be visible in the Databricks workspace UI, not just locally.
+
+**Also:** the plan's Step 6 verification command (`databricks experiments list`) doesn't exist on the
+installed CLI version — the subcommand is `databricks experiments list-experiments`, and even that
+didn't surface the new experiment (its default listing doesn't include every experiment). Used
+`databricks experiments get-by-name "<path>"` instead, which looks up the experiment directly by path
+and is the more reliable check.
