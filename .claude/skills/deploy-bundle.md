@@ -29,3 +29,11 @@ description: Validate, deploy, and run this project's Databricks Asset Bundle ag
    fresh `bundle run`,** redeploy the agent afterward — re-registration can invalidate the
    endpoint's auto-provisioned UC execute access (see `BUGFIXES.md`). The bundle job chain already
    does this in the right order (register, then deploy) each run.
+8. **Known, unverified risk:** `scripts/deploy_agent_endpoint.py`'s `AGENT_SOURCE =
+   "src/vectorless_agentic_search/agent/chat_agent.py"` is a repo-root-relative path, and
+   `python -m scripts.deploy_agent_endpoint` has only ever been verified live run locally from the
+   repo root (Task 9), never via `bundle run`'s `deploy_agent_endpoint` task on serverless compute.
+   If the job's working directory at run time isn't the repo/bundle root, `mlflow.pyfunc.log_model`
+   will fail to find the file. The first real `bundle run` should be watched closely at this step;
+   if it fails on path resolution, fix `AGENT_SOURCE` to be robust to the job's actual cwd (e.g.
+   derived from `__file__` instead of hardcoded) and record the fix in `BUGFIXES.md`.

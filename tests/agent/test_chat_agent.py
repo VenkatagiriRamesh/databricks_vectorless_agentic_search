@@ -2,7 +2,77 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from vectorless_agentic_search.agent.chat_agent import VectorlessSearchAgent
+from vectorless_agentic_search.agent.chat_agent import (
+    VectorlessSearchAgent,
+    _fix_optional_params,
+)
+
+
+def _tool(name, prop_type, description, required=True):
+    prop = {"type": prop_type, "description": description}
+    properties = {name: prop}
+    required_list = [name] if required else []
+    return {
+        "type": "function",
+        "function": {"parameters": {"properties": properties, "required": required_list}},
+    }
+
+
+def _param(tool, name):
+    return tool["function"]["parameters"]["properties"][name]
+
+
+def _required(tool):
+    return tool["function"]["parameters"]["required"]
+
+
+def test_fix_optional_params_removes_null_defaulted_param_from_required():
+    tool = _tool("p_category", "string", "Optional filter (Default: NULL)")
+
+    _fix_optional_params([tool])
+
+    assert "p_category" not in _required(tool)
+
+
+def test_fix_optional_params_wraps_null_default_type_as_nullable():
+    tool = _tool("p_category", "string", "Optional filter (Default: NULL)")
+
+    _fix_optional_params([tool])
+
+    prop = _param(tool, "p_category")
+    assert "type" not in prop
+    assert prop["anyOf"] == [{"type": "string"}, {"type": "null"}]
+
+
+def test_fix_optional_params_leaves_existing_anyof_untouched():
+    tool = _tool("p_category", "string", "Optional filter (Default: NULL)")
+    _param(tool, "p_category")["anyOf"] = [{"type": "string"}, {"type": "null"}]
+    del _param(tool, "p_category")["type"]
+
+    _fix_optional_params([tool])
+
+    prop = _param(tool, "p_category")
+    assert prop["anyOf"] == [{"type": "string"}, {"type": "null"}]
+
+
+def test_fix_optional_params_non_null_default_removes_required_but_keeps_type():
+    tool = _tool("p_limit_n", "integer", "Max rows to return (Default: 10)")
+
+    _fix_optional_params([tool])
+
+    assert "p_limit_n" not in _required(tool)
+    prop = _param(tool, "p_limit_n")
+    assert prop["type"] == "integer"
+    assert "anyOf" not in prop
+
+
+def test_fix_optional_params_ignores_params_with_no_default_in_description():
+    tool = _tool("p_query", "string", "Free-text keyword search query")
+
+    _fix_optional_params([tool])
+
+    assert "p_query" in _required(tool)
+    assert _param(tool, "p_query")["type"] == "string"
 
 
 def _tool_call_message(name, args, call_id="call-1"):

@@ -10,9 +10,6 @@ from typing import Any, Optional
 import mlflow
 from mlflow.pyfunc import ChatAgent
 from mlflow.types.agent import ChatAgentMessage, ChatAgentResponse, ChatContext
-from unitycatalog.ai.core.utils.function_processing_utils import (
-    construct_original_function_name,
-)
 
 _DEFAULT_DESCRIPTION_RE = re.compile(r"\(Default: (.+?)\)")
 
@@ -117,6 +114,13 @@ class VectorlessSearchAgent(ChatAgent):
         context: Optional[ChatContext] = None,
         custom_inputs: Optional[dict[str, Any]] = None,
     ) -> ChatAgentResponse:
+        # Imported lazily, like _ensure_tools()/_client(), so this module can
+        # be imported (e.g. by mlflow.models.set_model() at import time) with
+        # no unitycatalog dependency resolved until a real predict() call.
+        from unitycatalog.ai.core.utils.function_processing_utils import (
+            construct_original_function_name,
+        )
+
         client = self._client()
         toolkit = self._ensure_tools()
         tools = toolkit.tools
