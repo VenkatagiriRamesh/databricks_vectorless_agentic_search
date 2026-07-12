@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from vectorless_agentic_search.agent.chat_agent import (
     VectorlessSearchAgent,
     _fix_optional_params,
+    _strip_fake_tool_call_text,
 )
 
 
@@ -73,6 +74,34 @@ def test_fix_optional_params_ignores_params_with_no_default_in_description():
 
     assert "p_query" in _required(tool)
     assert _param(tool, "p_query")["type"] == "string"
+
+
+def test_strip_fake_tool_call_text_removes_leaked_function_tag():
+    # Observed live: when tool_choice="none" forces a final answer, the
+    # model sometimes still "calls" log_search_event by writing it as
+    # literal text instead of a real tool call, leaking a raw
+    # <function=...>{...}</function> fragment into the visible answer.
+    text = (
+        'According to article abc123, the Senate passed a climate bill. \n'
+        '<function=vectorless_agentic_search__news_search__log_search_event>'
+        '{ "p_query": "climate bill", "p_num_results": 10 }</function>'
+    )
+
+    result = _strip_fake_tool_call_text(text)
+
+    assert "<function=" not in result
+    assert "</function>" not in result
+    assert result == "According to article abc123, the Senate passed a climate bill."
+
+
+def test_strip_fake_tool_call_text_leaves_clean_text_untouched():
+    text = "The Senate passed a climate bill (abc123)."
+
+    assert _strip_fake_tool_call_text(text) == text
+
+
+def test_strip_fake_tool_call_text_handles_none():
+    assert _strip_fake_tool_call_text(None) is None
 
 
 def _tool_call_message(name, args, call_id="call-1"):
@@ -144,8 +173,13 @@ def test_predict_forces_final_answer_on_last_round_instead_of_fallback():
         ))])
         for i in range(MAX_TOOL_ROUNDS - 1)
     ]
+    # tool_choice="none" blocks a real log_search_event call on this round,
+    # so the model leaks it as literal text instead — predict() must strip
+    # this before returning the answer.
     final_response = SimpleNamespace(id="r-final", choices=[SimpleNamespace(message=_final_message(
-        "The Senate passed a climate bill (abc123)."
+        "The Senate passed a climate bill (abc123). "
+        '<function=vectorless_agentic_search__news_search__log_search_event>'
+        '{ "p_query": "climate bill" }</function>'
     ))])
     fake_client = MagicMock()
     fake_client.chat.completions.create.side_effect = tool_call_responses + [final_response]

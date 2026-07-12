@@ -251,14 +251,19 @@ history is already in `convo`, the model can — and does — answer correctly f
 gathered. Verified live: the same "What happened with the climate bill?" query that previously hit
 the fallback now returns a real answer citing the correct headline and `article_id`.
 
-**Known, accepted edge case (not fixed):** because `tool_choice="none"` blocks real tool calls on the
-forced-final round, the model cannot actually invoke `log_search_event` if it saves that call for the
-last round — observed live, it instead emitted the call as literal text
+**Follow-up (fixed):** because `tool_choice="none"` blocks real tool calls on the forced-final
+round, the model cannot actually invoke `log_search_event` if it saves that call for the last round
+— observed live, it instead emitted the call as literal text
 (`<function=...log_search_event>{...}</function>`) inside its final answer instead of a real
-tool-call, so the event isn't logged and a stray pseudo-tool-call string leaks into the visible
-answer. Low-value to fix further here: the plan's actual success criterion (a grounded final answer
-citing the article) is met, and chasing perfect logging-call compliance from a 70B model via prompt
-engineering alone has diminishing returns.
+tool-call. Initially left as a known, accepted edge case (the plan's actual success criterion — a
+grounded final answer citing the article — was already met, and the event just goes unlogged in
+this specific case). Revisited after seeing it in a real transcript: a raw XML-ish tag visible in
+the user-facing answer reads as broken, not as an acceptable edge case, regardless of whether the
+underlying logging gap matters. `_strip_fake_tool_call_text()` now strips any
+`<function=...>...</function>` fragment from the final answer text before returning it — the
+missing `log_search_event` call for this one edge case is still not fixed (a real gap, just no
+longer a visible one), but the user-facing output is clean. Verified live: the same query, clean
+answer, no leaked tag.
 
 ## `WorkspaceClient.serving_endpoints.query()` can't read this ChatAgent's response shape
 

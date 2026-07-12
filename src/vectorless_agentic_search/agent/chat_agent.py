@@ -12,6 +12,20 @@ from mlflow.pyfunc import ChatAgent
 from mlflow.types.agent import ChatAgentMessage, ChatAgentResponse, ChatContext
 
 _DEFAULT_DESCRIPTION_RE = re.compile(r"\(Default: (.+?)\)")
+_FAKE_TOOL_CALL_RE = re.compile(r"<function=.*?>.*?</function>", re.DOTALL)
+
+
+def _strip_fake_tool_call_text(content: Optional[str]) -> Optional[str]:
+    """Forcing tool_choice="none" on the last round (see predict()) blocks
+    the model from making a real tool call there — but observed live, it
+    sometimes still "calls" one (typically log_search_event) by writing it
+    as literal text instead, leaking a raw <function=...>{...}</function>
+    fragment into the otherwise-grounded final answer. Strips it out rather
+    than showing users what looks like a broken/leaked internal detail."""
+    if content is None:
+        return None
+    cleaned = _FAKE_TOOL_CALL_RE.sub("", content)
+    return re.sub(r"[ \t]+\n", "\n", cleaned).strip()
 
 
 def _fix_optional_params(tools: list[dict]) -> list[dict]:
@@ -147,7 +161,11 @@ class VectorlessSearchAgent(ChatAgent):
 
             if not choice.tool_calls:
                 output_messages.append(
-                    ChatAgentMessage(role="assistant", content=choice.content, id=resp.id)
+                    ChatAgentMessage(
+                        role="assistant",
+                        content=_strip_fake_tool_call_text(choice.content),
+                        id=resp.id,
+                    )
                 )
                 return ChatAgentResponse(messages=output_messages)
 
