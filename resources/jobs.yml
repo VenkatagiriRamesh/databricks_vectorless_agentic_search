@@ -18,6 +18,12 @@ resources:
           environment_key: default
           spark_python_task:
             python_file: ../jobs/run_setup.py
+            # Serverless spark_python_task has no per-task env-var injection
+            # mechanism, so DATABRICKS_WAREHOUSE_ID is passed as a
+            # command-line parameter instead (each jobs/run_*.py reads
+            # sys.argv[1]) — this is the officially-supported data-passing
+            # path for this task type. See BUGFIXES.md.
+            parameters: ["${var.warehouse_id}"]
         # run_ingestion needs no credentials at run time (see jobs/run_ingestion.py) — it only
         # MERGEs from articles_raw into articles. It will no-op on an empty MERGE unless a human
         # has already populated articles_raw beforehand via `python -m scripts.land_local_file
@@ -29,15 +35,18 @@ resources:
           environment_key: default
           spark_python_task:
             python_file: ../jobs/run_ingestion.py
+            parameters: ["${var.warehouse_id}"]
         - task_key: register_search_functions
           depends_on:
             - task_key: run_ingestion
           environment_key: default
           spark_python_task:
             python_file: ../jobs/run_register_tools.py
+            parameters: ["${var.warehouse_id}"]
         - task_key: deploy_agent_endpoint
           depends_on:
             - task_key: register_search_functions
           environment_key: default
           spark_python_task:
             python_file: ../jobs/run_deploy_agent.py
+            parameters: ["${var.warehouse_id}"]

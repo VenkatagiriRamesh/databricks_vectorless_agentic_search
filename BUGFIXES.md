@@ -345,15 +345,128 @@ cluster) specs, which don't apply here — these tasks run on serverless compute
 the only sanctioned data-passing path is job `parameters` surfaced as `spark_python_task.parameters`
 command-line args, which `load_settings()` doesn't read (it's `os.environ` only).
 
-**Fix:** Rather than giving `warehouse_id` a default inside `common/config.py::load_settings()`
-itself — which would silently weaken the deliberate contract
-`tests/common/test_config.py::test_load_settings_requires_warehouse_id` asserts (direct `scripts/*`
-CLI usage should still hard-fail if genuinely unconfigured) — each of the four `jobs/run_*.py` bundle
-entrypoints now calls `os.environ.setdefault("DATABRICKS_WAREHOUSE_ID", "<warehouse-id>")` before
-invoking its wrapped `main()`. This only affects execution through the bundle job chain (where no
-other env-var injection path exists) and never overrides an explicitly-set env var — a real
-value from a job parameter or future secret scope still wins. `UC_CATALOG`/`UC_SCHEMA`/`FM_API_MODEL`
-weren't at risk — they already default correctly inside `load_settings()`.
+**First fix (superseded):** each `jobs/run_*.py` briefly called
+`os.environ.setdefault("DATABRICKS_WAREHOUSE_ID", "<this-workspace's-real-warehouse-id>")` before
+invoking `main()`. That worked, but it meant a real, workspace-specific infrastructure identifier
+was hardcoded directly into committed source — wrong for a project meant to be forked into other
+people's workspaces (see the git-history-scrub note near the end of this file).
 
-**Applies to:** any future `jobs/run_*.py` entrypoint added to the bundle job chain — apply the same
-`os.environ.setdefault(...)` pattern before calling into `load_settings()`.
+**Real fix:** use the officially-sanctioned data-passing path identified above instead of a
+hardcoded fallback. `resources/jobs.yml` now sets `parameters: ["${var.warehouse_id}"]` on every
+task (`${var.warehouse_id}` is a required bundle variable — no default, must be passed via
+`--var="warehouse_id=<id>"` or `BUNDLE_VAR_warehouse_id`), and each `jobs/run_*.py` reads it as
+`sys.argv[1]` before calling `load_settings()`, via
+`os.environ.setdefault("DATABRICKS_WAREHOUSE_ID", sys.argv[1])` — still never overriding an
+explicitly-set env var, still not touching `load_settings()`'s own required-value contract, but
+with zero real infrastructure identifiers baked into source. Verified live: confirmed `sys.argv[0]`
+resolves to the job's real file path in this execution context (see the `__file__`/`sys.argv[0]`
+entry below), so `sys.argv[1]` reliably carries the first `parameters` entry too.
+`UC_CATALOG`/`UC_SCHEMA`/`FM_API_MODEL` weren't at risk — they already default correctly inside
+`load_settings()`.
+
+**Applies to:** any future `jobs/run_*.py` entrypoint added to the bundle job chain — add its
+warehouse id parameter to `resources/jobs.yml` and read `sys.argv[1]` the same way, never a
+hardcoded literal.
+
+## The bundle job chain never had the project's own package on `sys.path` — `ModuleNotFoundError: No module named 'scripts'`
+
+**Where:** all four `jobs/run_*.py` entrypoints, running via `databricks bundle run`.
+
+**What broke:** The very first real `bundle run` (after Task 11's validate/deploy-only scope) failed
+immediately: `setup_uc_resources` raised `ModuleNotFoundError: No module named 'scripts'` at
+`from scripts.setup_uc_resources import main`. Locally, `python -m jobs.run_setup` works because
+`-m` puts the repo root (containing `scripts/`) on `sys.path[0]`, and `PYTHONPATH=src` covers the
+`src/`-layout `vectorless_agentic_search` package — neither mechanism exists inside a bundle job's
+own execution context.
+
+**Fix:** Each `jobs/run_*.py` now inserts both the repo root and `<repo-root>/src` onto `sys.path`
+itself, before any project-local import, derived from the script's own file location rather than
+assumed from the runner's environment.
+
+**Applies to:** any future `jobs/run_*.py` entrypoint — needs the same `sys.path` bootstrap at the
+very top of the file, before its first `from scripts...`/`from vectorless_agentic_search...` import.
+
+## Databricks `python_file` tasks execute via `exec()` and never define `__file__`
+
+**Where:** the `sys.path` bootstrap above, in all four `jobs/run_*.py`.
+
+**What broke:** The first version of the bootstrap used `os.path.abspath(__file__)` to find the
+script's own location — this works locally, but failed live with `NameError: name '__file__' is not
+defined`. The traceback revealed why: Databricks runs `python_file` tasks via
+`exec(compile(source, filename, "exec"))` inside its own kernel wrapper, and `exec()` does not
+inject `__file__` into the executed globals unless the caller explicitly adds it — Databricks
+doesn't.
+
+**Fix:** The same traceback showed the real synced file path
+(`/Workspace/.../files/jobs/run_setup.py`) as the `compile()` filename, and Databricks does set
+`sys.argv[0]` to that same path for `python_file` tasks (confirmed live) — so the bootstrap now
+tries `__file__` first (for local runs) and falls back to `sys.argv[0]` on `NameError` (for the
+job).
+
+**Applies to:** any code in this project that might run as a `python_file` task and needs its own
+location — never assume `__file__` is defined; use the `try/except NameError` fallback pattern from
+`jobs/run_setup.py`.
+
+## `deploy_agent_endpoint.py`'s `AGENT_SOURCE` resolved wrong under `bundle run` — job cwd is the task file's own directory, not the bundle root
+
+**Where:** `scripts/deploy_agent_endpoint.py`, `AGENT_SOURCE`.
+
+**What broke:** `AGENT_SOURCE = "src/vectorless_agentic_search/agent/chat_agent.py"` is
+repo-root-relative, and worked every time this was verified locally (Task 9, always run from the
+repo root). The first real `bundle run` failed at `mlflow.pyfunc.log_model(...)` with `The provided
+model path '.../files/jobs/src/vectorless_agentic_search/agent/chat_agent.py' does not exist` —
+revealing that a serverless `spark_python_task`'s cwd is the executing file's own directory
+(`jobs/`), not the bundle/repo root. This was flagged as an unverified risk in the Task 6-13
+whole-session code review before ever being exercised live.
+
+**Fix:** `deploy_agent_endpoint.py` is loaded via a normal `import` (unlike the top-level job files
+above, which Databricks `exec()`s), so its own `__file__` is reliable. `AGENT_SOURCE` is now derived
+from `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))` instead of a cwd-relative
+literal, so it resolves correctly regardless of the caller's working directory.
+
+**Applies to:** any future path in this codebase that needs to reference another repo file by
+location — prefer deriving from `__file__` over a literal relative path whenever the caller's cwd
+isn't guaranteed.
+
+## `deploy_agent_endpoint.py`'s `mlflow.start_run()` has no experiment to run in in a serverless job
+
+**Where:** `scripts/deploy_agent_endpoint.py::log_and_register`.
+
+**What broke:** After fixing `AGENT_SOURCE` above, the same task failed differently:
+`RestException: RESOURCE_DOES_NOT_EXIST: Could not find experiment with ID None`. A notebook task
+gets an implicit default MLflow experiment tied to the notebook; a `spark_python_task` does not, and
+this script never called `mlflow.set_experiment(...)`. Locally this was invisible — MLflow's local
+sqlite tracking-store default (see the `scripts/evaluate_agent.py` entry above) papered over the
+missing experiment entirely, so the bug only existed in the actual job execution path.
+
+**Fix:** Added `mlflow.set_tracking_uri("databricks")` and `mlflow.set_experiment(f"/Users/{user}/
+vectorless_agentic_search_agent_registration")` before `mlflow.start_run(...)`, mirroring the same
+fix already made in `evaluate_agent.py`.
+
+**Applies to:** any script in this project that calls `mlflow.start_run()` outside a notebook —
+always set tracking URI and experiment explicitly first; never rely on an implicit default.
+
+## The real Kaggle dataset has duplicate `link` values — un-deduplicated MERGE source silently inserts duplicates, then fails outright on re-run
+
+**Where:** `common/merge.py::build_articles_merge`.
+
+**What broke:** The first real ingestion of the full ~210K-row HuffPost dataset succeeded silently.
+A later re-run of the exact same MERGE (as part of the bundle job chain, with `articles_raw`
+unchanged) failed with `[DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE] Cannot perform
+Merge as multiple source rows matched ... the same target row`. The real Kaggle dataset contains a
+small number (41, in this run) of rows sharing the same `link` — since `article_id = sha2(link,
+256)`, those rows collide on the MERGE key. Delta's ambiguity check only triggers on the `WHEN
+MATCHED -> UPDATE` path; on first insert (`WHEN NOT MATCHED -> INSERT`), duplicate source rows for
+a not-yet-existing target slip through silently, leaving duplicate `article_id` rows in `articles`
+— which then legitimately collide as MATCHED targets on any later re-run, surfacing the error only
+then.
+
+**Fix:** `build_articles_merge`'s source subquery now adds
+`QUALIFY ROW_NUMBER() OVER (PARTITION BY link ORDER BY link) = 1` before the MERGE's `ON` clause
+ever runs, keeping exactly one row per link. The already-duplicated rows in the live `articles`
+table (41 groups) were cleaned up once via a one-time `CREATE OR REPLACE TABLE ... SELECT ... WHERE
+rn = 1` dedup (done with explicit human approval, since it rewrites the whole table).
+
+**Applies to:** any future change to `build_articles_merge`'s source-select construction — the
+dedup `QUALIFY` must stay, or re-running ingestion against real (not sample/bootstrap) data will
+eventually fail the same way again.

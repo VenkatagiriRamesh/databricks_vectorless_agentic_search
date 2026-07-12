@@ -4,6 +4,8 @@ a new model version and updates the existing endpoint in place rather than
 creating a second one."""
 from __future__ import annotations
 
+import os
+
 import mlflow
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.serving import EndpointCoreConfigInput, ServedEntityInput
@@ -14,11 +16,40 @@ from vectorless_agentic_search.tools.tool_registry import ALL_FUNCTION_NAMES
 
 MODEL_NAME_SUFFIX = "search_agent"
 ENDPOINT_NAME = "vectorless_agentic_search_agent"
-AGENT_SOURCE = "src/vectorless_agentic_search/agent/chat_agent.py"
+# A repo-root-relative literal here resolves against whatever the process's
+# cwd happens to be, which is NOT the repo root when this script runs via
+# the bundle job chain (jobs/run_deploy_agent.py) — confirmed live:
+# mlflow.pyfunc.log_model failed looking for
+# ".../files/jobs/src/vectorless_agentic_search/agent/chat_agent.py", i.e.
+# cwd was the executing script's own directory (jobs/), not the bundle
+# root. This module (unlike the top-level job files, which Databricks
+# exec()s without setting __file__) is loaded via a normal `import`, so
+# __file__ is reliable — derive an absolute path from it instead of
+# depending on cwd. See BUGFIXES.md.
+AGENT_SOURCE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "src", "vectorless_agentic_search", "agent", "chat_agent.py",
+)
+
+
+EXPERIMENT_PATH_SUFFIX = "vectorless_agentic_search_agent_registration"
 
 
 def log_and_register(settings) -> str:
     mlflow.set_registry_uri("databricks-uc")
+    # A serverless spark_python_task has no notebook/job-scoped default
+    # MLflow experiment the way a notebook task does, so mlflow.start_run()
+    # below fails with RestException: RESOURCE_DOES_NOT_EXIST: Could not
+    # find experiment with ID None if the tracking URI/experiment aren't set
+    # explicitly first (confirmed live, running via `bundle run` — the local
+    # CLI invocation of this same script never hit it, since MLflow's local
+    # default tracking store papered over the missing experiment). Same root
+    # cause as scripts/evaluate_agent.py's tracking-URI bug — see BUGFIXES.md.
+    mlflow.set_tracking_uri("databricks")
+    w = WorkspaceClient()
+    user_email = w.current_user.me().user_name
+    mlflow.set_experiment(f"/Users/{user_email}/{EXPERIMENT_PATH_SUFFIX}")
+
     resources = [DatabricksServingEndpoint(endpoint_name=settings.fm_model)]
     resources += [
         DatabricksFunction(function_name=fqn)
