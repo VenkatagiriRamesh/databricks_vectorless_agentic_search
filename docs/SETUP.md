@@ -11,8 +11,7 @@ databricks auth login --host https://<your-workspace>.cloud.databricks.com
 
 This creates a CLI profile via OAuth (no static token to manage or accidentally commit). Name the
 profile whatever you like — every command in this repo takes `--profile <name>` or reads
-`DATABRICKS_CONFIG_PROFILE` from the environment. This repo's own development profile is
-`<profile>`; use your own.
+`DATABRICKS_CONFIG_PROFILE` from the environment.
 
 Export the profile and the SQL warehouse id for the rest of this guide:
 
@@ -147,14 +146,19 @@ Steps 4, 5 (the MERGE step only, not the landing scripts), 6, and 7 are also wir
 job (`vectorless_agentic_search_pipeline`):
 
 ```bash
-databricks bundle validate -t dev --profile "$DATABRICKS_CONFIG_PROFILE"
-databricks bundle deploy -t dev --profile "$DATABRICKS_CONFIG_PROFILE"
-databricks bundle run vectorless_agentic_search_pipeline -t dev --profile "$DATABRICKS_CONFIG_PROFILE"
+databricks bundle validate -t dev --profile "$DATABRICKS_CONFIG_PROFILE" --var="warehouse_id=$DATABRICKS_WAREHOUSE_ID"
+databricks bundle deploy -t dev --profile "$DATABRICKS_CONFIG_PROFILE" --var="warehouse_id=$DATABRICKS_WAREHOUSE_ID"
+databricks bundle run vectorless_agentic_search_pipeline -t dev --profile "$DATABRICKS_CONFIG_PROFILE" --var="warehouse_id=$DATABRICKS_WAREHOUSE_ID"
 ```
 
+(`warehouse_id` has no default in `databricks.yml` on purpose — it's workspace-specific. Pass it via
+`--var` every time, or `export BUNDLE_VAR_warehouse_id=$DATABRICKS_WAREHOUSE_ID` once per shell
+session to skip repeating the flag.)
+
 Run Step 5's landing script (`land_local_file.py` or `fetch_kaggle_dataset.py`) by hand at least
-once before `bundle run`, so the job chain's `run_ingestion` task has a populated `articles_raw`
-table to MERGE from — otherwise it MERGEs zero rows (a harmless no-op, not an error).
+once before `bundle run` — `run_ingestion`'s `articles_raw` table has to actually exist first, or
+the task fails with `TABLE_OR_VIEW_NOT_FOUND` (not a harmless no-op, despite the table existing but
+empty being harmless — the difference is whether the table was ever created at all).
 
 ## 9. Try it: Databricks Playground via Managed MCP
 

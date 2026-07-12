@@ -5,9 +5,8 @@ description: Run this project's Step 7 verification checklist end-to-end and rep
 
 # Verify deployment
 
-Run each and report pass/fail. Use `<profile>`/`<warehouse_id>` = your
-`DATABRICKS_CONFIG_PROFILE`/`DATABRICKS_WAREHOUSE_ID` (this repo's own dev values:
-`<profile>` / `<warehouse-id>`).
+Run each and report pass/fail. Use `<profile>`/`<warehouse_id>` = your own
+`DATABRICKS_CONFIG_PROFILE`/`DATABRICKS_WAREHOUSE_ID` (workspace-specific — see `CLAUDE.md`).
 
 1. **Bundle validates:**
    `databricks bundle validate -t dev --profile <profile>` — must print `Validation OK!`.

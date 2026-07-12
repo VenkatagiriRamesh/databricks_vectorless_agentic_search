@@ -4,16 +4,23 @@ Working notes for future Claude Code sessions on this repo. This is a Databricks
 project — vectorless (no embeddings, no vector index, no AI/Vector Search anywhere) agentic search
 over the HuffPost News Category Dataset.
 
-## Live workspace facts (don't rediscover these — verify they're still current, then trust them)
+## Live workspace facts (workspace-specific — fill these in for your own deployment)
 
-- Databricks CLI profile used during development: `<profile>`
-  (`DATABRICKS_CONFIG_PROFILE=<profile>`).
-- SQL warehouse: `Serverless Starter Warehouse`, id `<warehouse-id>`, 2X-Small — the only
-  warehouse in this Free Edition workspace. Never create a second one.
-  `DATABRICKS_WAREHOUSE_ID=<warehouse-id>`.
-- Unity Catalog: catalog `vectorless_agentic_search`, schema `news_search`. Other catalogs in this
-  workspace (`other_project_d`, `other_project_a`, `other_project_b`, `other_project_e`,
-  `other_project_c`) belong to unrelated projects — never touch them.
+This repo is a template: none of the values below are committed as real infrastructure
+identifiers, on purpose (see `BUGFIXES.md`'s history-scrub note if you're wondering why). Resolve
+your own before running anything live:
+
+- Databricks CLI profile: set your own via `databricks auth login`, then
+  `export DATABRICKS_CONFIG_PROFILE=<your-profile>`.
+- SQL warehouse: Free Edition workspaces ship with exactly one (`Serverless Starter Warehouse`,
+  2X-Small) — never create a second one. Find its id with
+  `databricks warehouses list --profile <your-profile>`, then
+  `export DATABRICKS_WAREHOUSE_ID=<your-warehouse-id>`.
+- Unity Catalog: catalog `vectorless_agentic_search`, schema `news_search` (these two names are
+  this project's own convention, not workspace-specific — safe to keep, or rename consistently
+  across `scripts/`, `src/`, and `resources/jobs.yml` if you prefer). If your workspace has other
+  catalogs from unrelated projects, don't touch them — this project only ever creates/reads
+  `vectorless_agentic_search.news_search`.
 - Foundation Model: `databricks-meta-llama-3-3-70b-instruct` (Databricks-hosted, pay-per-token,
   CPU-only Foundation Model API).
 - Serving endpoint: `vectorless_agentic_search_agent`, scale-to-zero, workload size `Small`,

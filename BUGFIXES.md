@@ -470,3 +470,34 @@ rn = 1` dedup (done with explicit human approval, since it rewrites the whole ta
 **Applies to:** any future change to `build_articles_merge`'s source-select construction — the
 dedup `QUALIFY` must stay, or re-running ingestion against real (not sample/bootstrap) data will
 eventually fail the same way again.
+
+## Search over the real ~210K-row dataset is meaningfully slower than over the 31-row sample set (not a bug, a real cost tradeoff)
+
+**Where:** `search_articles` (and any tool that calls it, e.g. `summarize_search_results`), on the
+2X-Small `Serverless Starter Warehouse`.
+
+**What happened:** All earlier live verification (Tasks 9-10) ran against the ~31-row sample
+dataset, where every tool call was near-instant. Once the real dataset was landed (~210K rows), a
+single direct `search_articles(...)` call measured ~32 seconds — `ILIKE`-token-join relevance
+scoring is `O(rows × tokens)` with no index, so it scales linearly with table size on this
+warehouse size. A full agent conversation makes several tool calls, and their cumulative latency
+can exceed the `databricks api post` CLI's 60-second *inactivity* timeout on a single slow step,
+producing a `request timed out` error that looks like a failure but isn't one — the endpoint is
+`READY` and the query does eventually complete; retrying (or using a client with a longer timeout,
+e.g. the Python SDK directly) succeeds.
+
+**Not a bug in the vectorless design premise** — this is the real, honest cost of choosing plain
+SQL relevance scoring over an index/embedding-based approach at this specific data scale on the
+smallest available warehouse. It's exactly the tradeoff `docs/ARCHITECTURE.md`'s "why vectorless"
+section already argues is acceptable for a well-scoped corpus; ~210K rows on a 2X-Small warehouse
+is nearer the edge of "well-scoped" than the 31-row sample set suggested.
+
+**Not fixed here** — out of scope for this session, and there are several real options if latency
+ever needs to improve (a larger warehouse size trades cost for speed; a `search_text` column
+Bloom filter index or Photon-friendly rewrite could help without introducing embeddings; capping
+`p_limit_n`'s default lower helps only the output size, not the scan cost). Recorded here so a
+future session doesn't mistake this for a correctness regression.
+
+**Applies to:** anyone testing this project against the real dataset (not the sample-data
+bootstrap) — expect tool calls to take 10s of seconds, and give any CLI/client a longer timeout
+than 60 seconds, or expect to retry once.

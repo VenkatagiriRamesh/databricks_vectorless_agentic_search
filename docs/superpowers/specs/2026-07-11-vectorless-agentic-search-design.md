@@ -11,17 +11,16 @@ functions exposed as Managed MCP tools, wrapped by a Mosaic AI Model Serving
 agent endpoint). Retrieval is pure SQL keyword/relevance search — no
 embeddings, no vector index, no AI Search anywhere in the stack.
 
-## Confirmed workspace facts (queried live via `databricks` CLI, profile
-`<profile>`, 2026-07-11)
+## Confirmed workspace facts (queried live via `databricks` CLI against a
+Free Edition workspace, 2026-07-11 — workspace-specific values genericized
+below; see `CLAUDE.md`/`docs/SETUP.md` for how to resolve your own)
 
 - Host: `https://<your-workspace>.cloud.databricks.com` (Free Edition).
 - SQL warehouse: `Serverless Starter Warehouse`, 2X-Small, id
   `<warehouse-id>` — reuse this, do not create a second warehouse.
-- Existing catalogs in the workspace: `other_project_d`,
-  `other_project_a`, `other_project_b`, `other_project_e`,
-  `other_project_c`, plus system `workspace`/`system`/`samples`. This
-  project gets its own catalog, `vectorless_agentic_search`, to avoid any
-  collision.
+- Existing catalogs in the workspace: several unrelated catalogs from other
+  projects, plus system `workspace`/`system`/`samples`. This project gets
+  its own catalog, `vectorless_agentic_search`, to avoid any collision.
 - Foundation Model API chat endpoints live and pay-per-token in this
   workspace include `databricks-meta-llama-3-1-8b-instruct` and
   `databricks-meta-llama-3-3-70b-instruct` (plus GPT-5.6/Claude/Gemini/Qwen

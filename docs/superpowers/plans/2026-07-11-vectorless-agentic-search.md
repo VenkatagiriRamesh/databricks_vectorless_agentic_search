@@ -12,7 +12,7 @@
 
 - Serverless compute only — no clusters, no GPUs, no `new_cluster`/`existing_cluster_id` anywhere.
 - Reuse the existing SQL warehouse `Serverless Starter Warehouse` (id `<warehouse-id>`, 2X-Small) — never create a second warehouse.
-- Unity Catalog location: catalog `vectorless_agentic_search`, schema `news_search` — do not touch any of the workspace's other existing catalogs (`other_project_d`, `other_project_a`, `other_project_b`, `other_project_e`, `other_project_c`).
+- Unity Catalog location: catalog `vectorless_agentic_search`, schema `news_search` — do not touch any of the workspace's other existing catalogs (this workspace has several unrelated catalogs from other projects).
 - Foundation Model: `databricks-meta-llama-3-3-70b-instruct` (pay-per-token FM API, CPU-only, no provisioned throughput).
 - Zero embeddings, zero vector index, zero AI/Vector Search calls anywhere in the code path.
 - Kaggle dataset: `rmisra/news-category-dataset`; ingestion must hard-fail if reported size exceeds 250MB.

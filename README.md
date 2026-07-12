@@ -8,6 +8,8 @@ tool-calling MLflow `ChatAgent` that reasons with a Databricks pay-per-token Fou
 is served from one scale-to-zero Model Serving endpoint. See `docs/ARCHITECTURE.md` for why this
 is enough, and what a vector-search version would have cost instead (`docs/COST_ANALYSIS.md`).
 
+![Architecture diagram: Kaggle dataset → UC Volume → articles_raw → articles → 7 UC SQL functions + 1 procedure → Managed MCP / MLflow ChatAgent → Model Serving endpoint](docs/ARCHITECTURE_DIAGRAM.png)
+
 ## Quickstart
 
 ```bash
@@ -16,8 +18,8 @@ databricks auth login --host https://<your-workspace>.cloud.databricks.com
 export DATABRICKS_CONFIG_PROFILE=<your-profile>
 export DATABRICKS_WAREHOUSE_ID=<your-warehouse-id>
 
-databricks bundle validate -t dev --profile "$DATABRICKS_CONFIG_PROFILE"
-databricks bundle deploy -t dev --profile "$DATABRICKS_CONFIG_PROFILE"
+databricks bundle validate -t dev --profile "$DATABRICKS_CONFIG_PROFILE" --var="warehouse_id=$DATABRICKS_WAREHOUSE_ID"
+databricks bundle deploy -t dev --profile "$DATABRICKS_CONFIG_PROFILE" --var="warehouse_id=$DATABRICKS_WAREHOUSE_ID"
 
 # Credential-free demo data (or see docs/SETUP.md for the real dataset):
 python -m scripts.setup_uc_resources

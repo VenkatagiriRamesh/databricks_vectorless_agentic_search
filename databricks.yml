@@ -3,8 +3,11 @@ bundle:
 
 variables:
   warehouse_id:
-    description: SQL warehouse used for all UC operations (Free Edition Serverless Starter Warehouse)
-    default: "<warehouse-id>"
+    description: >-
+      SQL warehouse used for all UC operations. Required — no default, since this is
+      workspace-specific. Set via `databricks warehouses list --profile <profile>` (Free Edition
+      has exactly one), then pass `--var="warehouse_id=<id>"` on bundle commands or export
+      BUNDLE_VAR_warehouse_id.
   catalog:
     description: Unity Catalog catalog for this project
     default: "vectorless_agentic_search"
@@ -22,5 +25,6 @@ targets:
   dev:
     mode: development
     default: true
-    workspace:
-      host: https://<your-workspace>.cloud.databricks.com
+    # No workspace.host here on purpose — resolved from the CLI profile
+    # passed via `--profile <profile>` instead, so no workspace-specific
+    # hostname is hardcoded in committed config. See docs/SETUP.md.
