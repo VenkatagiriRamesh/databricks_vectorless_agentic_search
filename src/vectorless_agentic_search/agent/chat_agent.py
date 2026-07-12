@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from typing import Any, Optional
 
 import mlflow
@@ -13,6 +14,28 @@ from mlflow.types.agent import ChatAgentMessage, ChatAgentResponse, ChatContext
 
 _DEFAULT_DESCRIPTION_RE = re.compile(r"\(Default: (.+?)\)")
 _FAKE_TOOL_CALL_RE = re.compile(r"<function=.*?>.*?</function>", re.DOTALL)
+
+
+class _ChatAgentResponseWithId(ChatAgentResponse):
+    """MLflow's own ChatAgentResponse has no top-level `id` field (confirmed
+    against the installed mlflow version — a plain `ChatAgentResponse(...,
+    id=...)` call silently drops the extra kwarg, since pydantic ignores
+    unrecognized constructor arguments by default). Databricks AI Playground
+    still validates responses against a schema that requires one: querying
+    this endpoint directly in Playground surfaced `"id is a required
+    field"` against every candidate schema it tried, including
+    ChatAgentResponseSchema — the closest match. Subclassing (rather than
+    passing an unsupported kwarg) makes `id` a real, defined pydantic field
+    so it survives `.model_dump()`, while `isinstance(..., ChatAgentResponse)`
+    checks elsewhere still pass since this is a genuine subclass. Root cause
+    is a real limitation of the ChatAgent interface Databricks itself is
+    phasing out in favor of ResponsesAgent — see BUGFIXES.md."""
+
+    id: Optional[str] = None
+
+
+def _response_with_id(messages: list[ChatAgentMessage], response_id: str) -> ChatAgentResponse:
+    return _ChatAgentResponseWithId(messages=messages, id=response_id)
 
 
 def _strip_fake_tool_call_text(content: Optional[str]) -> Optional[str]:
@@ -167,7 +190,7 @@ class VectorlessSearchAgent(ChatAgent):
                         id=resp.id,
                     )
                 )
-                return ChatAgentResponse(messages=output_messages)
+                return _response_with_id(output_messages, resp.id)
 
             convo.append({
                 "role": "assistant",
@@ -215,7 +238,7 @@ class VectorlessSearchAgent(ChatAgent):
                 content="I could not complete this search within the tool-call budget.",
             )
         )
-        return ChatAgentResponse(messages=output_messages)
+        return _response_with_id(output_messages, str(uuid.uuid4()))
 
 
 mlflow.models.set_model(

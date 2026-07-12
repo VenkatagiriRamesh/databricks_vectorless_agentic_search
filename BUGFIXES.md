@@ -506,3 +506,47 @@ future session doesn't mistake this for a correctness regression.
 **Applies to:** anyone testing this project against the real dataset (not the sample-data
 bootstrap) — expect tool calls to take 10s of seconds, and give any CLI/client a longer timeout
 than 60 seconds, or expect to retry once.
+
+## Databricks AI Playground rejects the endpoint's response: `"id is a required field"`
+
+**Where:** `chat_agent.py` — `VectorlessSearchAgent.predict()`'s return value.
+
+**What broke:** Querying the deployed endpoint directly via the Databricks AI Playground UI (not
+`databricks api post`, which worked fine all along) failed client-side with `Received an invalid
+and unexpected value from the API`, listing validation errors against every response schema
+Playground knows: `ResponsesResponseSchema` failed on missing `id`/`output`, `ChatAgentResponseSchema`
+(the closest match) failed on missing `id` alone.
+
+**Root cause:** Confirmed against the installed `mlflow` (3.14.0, the latest available — not a
+stale-dependency issue) that `mlflow.types.agent.ChatAgentResponse` genuinely has no top-level `id`
+field; passing `id=...` to its constructor is silently dropped (pydantic ignores unrecognized
+kwargs by default). This matches MLflow's own official example `ChatAgentResponse` JSON in its
+docstring, which also has no top-level `id`. Databricks' current docs confirm `ChatAgent` is a
+*legacy* interface Databricks is phasing out in favor of `ResponsesAgent`
+(https://docs.databricks.com/aws/en/generative-ai/agent-framework/agent-legacy-schema) — Playground's
+validator apparently expects a field the legacy interface's own official schema doesn't provide, a
+real gap in Databricks' Playground support for `ChatAgent`, not a bug in this project's code as
+originally written.
+
+**Fix (workaround, not a full migration):** `_ChatAgentResponseWithId`, a thin `ChatAgentResponse`
+subclass adding a real, defined `id: Optional[str]` field. Because it's a genuine pydantic field
+(not a dropped kwarg), it survives `.model_dump()` and shows up in the actual JSON response; because
+it's a real subclass, any `isinstance(..., ChatAgentResponse)` check elsewhere in Databricks'
+serving stack still passes. `predict()` now returns this instead of the bare `ChatAgentResponse`,
+using the underlying FM completion's own `resp.id` (or a fresh `uuid.uuid4()` for the tool-budget
+fallback path, which has no FM response to draw an id from). Verified live: the raw JSON response
+now has a top-level `"id"` key (confirmed via `databricks api post .../invocations`).
+
+**Known limitation of this fix:** this addresses the specific `"id is a required field"` error
+reported live, but does not guarantee full Databricks AI Playground compatibility — Playground's
+validator may have other expectations the `ChatAgent` interface's official schema doesn't meet
+either. The fully-supported paths for this project remain: direct REST invocation (`databricks api
+post .../invocations`, used throughout this whole build) and Managed MCP + a separate base chat
+model in Playground (see `README.md`). A true fix — migrating from `ChatAgent` to `ResponsesAgent`,
+Databricks' now-recommended interface with native Playground/streaming support — is a real rewrite
+of `chat_agent.py`'s `predict()`/message-handling logic, out of scope for this session; scope it
+separately if full native Playground querying of this exact endpoint becomes a requirement.
+
+**Applies to:** any future change to `predict()`'s return value — keep returning
+`_ChatAgentResponseWithId`, not the bare `ChatAgentResponse`, unless/until this migrates to
+`ResponsesAgent`.

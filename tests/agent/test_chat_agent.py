@@ -148,6 +148,11 @@ def test_predict_executes_one_tool_call_then_answers():
         "search_articles", {"p_query": "climate bill"}
     )
     assert "abc123" in response.messages[-1].content
+    # Databricks AI Playground validates responses against a schema that
+    # requires a top-level "id" — mlflow's own ChatAgentResponse doesn't
+    # define one, so the response must be the _ChatAgentResponseWithId
+    # subclass carrying a real id through, not the bare base class.
+    assert response.id == "r2"
 
 
 def test_predict_forces_final_answer_on_last_round_instead_of_fallback():
